@@ -1,15 +1,15 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.1.0+codex.20260722173001",
-  "description": "Edit the selected live React instance directly while keeping source ownership and execution routing internal.",
+  "version": "0.1.0+codex.20260722180310",
+  "description": "Edit the selected live React instance with an explicit responsive range while keeping source ownership and execution routing internal.",
   "author": {
     "name": "Local developer"
   },
   "skills": "./skills/",
   "interface": {
     "displayName": "Visual Code Canvas",
-    "shortDescription": "Select a live element and edit the current instance directly.",
-    "longDescription": "Visual Code Canvas starts a fullscreen project-local canvas in Codex's in-app Browser and renders the same Next.js or Vite source across five responsive frames. Ordinary editing is selected-instance-first: source ownership, coupling, responsive routing, and deterministic-versus-Codex execution stay internal. Property inputs preview immediately and commit automatically on blur. RepeatInstanceIdentity v1 preserves the exact runtime target, while InstanceOverrideTarget v1 isolates supported local-list and shared-component callsite edits from sibling instances. Required component forwarding and callsite edits commit as one atomic transaction. Every successful source write retains mapping revision, source hash, HMR, Diff, Undo, Redo, and conflict protection.",
+    "shortDescription": "Edit a selected live instance across an intentional responsive range.",
+    "longDescription": "Visual Code Canvas starts a fullscreen project-local canvas in Codex's in-app Browser and renders the same Next.js or Vite source across five responsive frames. Ordinary editing is selected-instance-first: source ownership, coupling, and deterministic-versus-Codex execution stay internal, while a responsive range control lets the user keep automatic routing, target the Base layer for all sizes, or choose a real project breakpoint and above. Property inputs preview immediately in the predicted affected Frames and commit automatically on blur. RepeatInstanceIdentity v1 preserves the exact runtime target, while InstanceOverrideTarget v1 isolates supported local-list and shared-component callsite edits from sibling instances. Required component forwarding and callsite edits commit as one atomic transaction. Every successful source write retains mapping revision, source hash, HMR, Diff, Undo, Redo, and conflict protection.",
     "developerName": "Local developer",
     "category": "Productivity",
     "capabilities": [
@@ -24,6 +24,7 @@
       "AuthorNodeIdentity v2 for distinct authored JSX nodes",
       "RepeatInstanceIdentity v1 with exact runtime paths",
       "Selected-instance-first Inspector without technical routing choices",
+      "Responsive range control with automatic, Base, and project-breakpoint scopes",
       "Automatic property commit on input blur",
       "InstanceOverrideTarget v1 for local static lists",
       "Component and Fragment repeat-root instance isolation",
@@ -57,7 +58,7 @@
       "Explicit Codex handoff for user-requested structural changes"
     ],
     "defaultPrompt": [
-      "Open Visual Code Canvas in the in-app Browser. Verify the ordinary Inspector has no source-route or scope choices, then confirm one selected static-list instance can change text and style without changing a sibling instance; verify HMR, Diff, Undo, Redo, Hash, mapping revision, and conflict protection."
+      "Open Visual Code Canvas in the in-app Browser. Verify the ordinary Inspector exposes automatic, Base, and real project breakpoint responsive scopes without source-route choices. Confirm a selected instance previews only in affected Frames and can change style without changing a sibling instance; verify HMR, Diff, Undo, Redo, Hash, mapping revision, and conflict protection."
     ]
   },
   "mcpServers": "./.mcp.json"

@@ -944,13 +944,14 @@ try {
     throw new Error("Interaction/edit mode or the source-layer navigation surfaces were not bundled.");
   }
   if (
-    pageHtml.includes("应用范围")
-    || pageHtml.includes("影响对象")
+    pageHtml.includes("影响对象")
     || pageHtml.includes("只改这个元素")
     || pageHtml.includes("标注并交给 Codex")
-    || !pageHtml.includes('data-testid="internal-breakpoint-context"')
+    || !pageHtml.includes("生效范围")
+    || !pageHtml.includes('data-testid="responsive-scope-control"')
+    || !pageHtml.includes('id="scopeHint"')
   ) {
-    throw new Error("Ordinary editing must keep source routing and scope choices out of the visible Inspector.");
+    throw new Error("Ordinary editing must expose responsive scope without restoring source-routing or Codex choices.");
   }
   const appScript = await fetch(new URL("/app.js", runtime.url));
   const appSource = await appScript.text();
@@ -1022,6 +1023,12 @@ try {
     || !appSource.includes("function activeFrameBreakpointWarning(element, breakpoint)")
     || !appSource.includes("function effectivePropertyResolution(element, property, width)")
     || !appSource.includes("function breakpointPreviewWidth(breakpointId)")
+    || !appSource.includes('const AUTO_BREAKPOINT_SCOPE = "auto"')
+    || !appSource.includes("function selectedBreakpointForProperty(")
+    || !appSource.includes("function breakpointAffectsFrame(element, property, breakpointId, width)")
+    || !appSource.includes("breakpointAffectsFrame(element, property, breakpoint, frame.width)")
+    || !appSource.includes("const frameValue = cssValue && breakpointAffectsFrame")
+    || !appSource.includes("scopeValue: renderedScope")
     || !appSource.includes("const propertyWidth = breakpointPreviewWidth(elements.breakpointScope.value)")
     || !appSource.includes("renderInspector({ resetBreakpoint: frameChanged && Boolean(canvas.selection) })")
     || !appSource.includes("function frameBreakpointBuffer(width)")
@@ -1055,7 +1062,8 @@ try {
     || !appSource.includes("result.change.afterToken")
     || appSource.includes("}, 180);")
     || !appSource.includes('type: "vcc:set-geometry-property"')
-    || !appSource.includes('input.addEventListener("focus", () => setGeometryPropertyInSelection')
+    || !appSource.includes('input.addEventListener("focus", () => {')
+    || !appSource.includes("updateScopeHint(input.dataset.property)")
     || !appSource.includes('if (event.key === "Escape")')
     || !appSource.includes("refreshFrames([canvas.activeFrameId])")
     || appSource.includes("当前页面的全部视窗已刷新")

@@ -118,11 +118,22 @@
           </div>
         </section>
 
+        <section class="scope-section" aria-labelledby="scopeTitle">
+          <div class="section-title-row">
+            <h2 id="scopeTitle">生效范围</h2>
+            <span id="impactLabel" class="impact-badge">自动</span>
+          </div>
+          <div class="scope-grid scope-grid-single">
+            <label>
+              <span>响应式范围</span>
+              <select id="breakpointScope" data-testid="responsive-scope-control"></select>
+            </label>
+          </div>
+          <p id="scopeHint" class="scope-hint">选择元素后，这里会说明修改会影响哪些视窗。</p>
+        </section>
+
         <div hidden aria-hidden="true">
-          <select id="breakpointScope" data-testid="internal-breakpoint-context"></select>
           <select id="codeScope"><option value="instance">instance</option></select>
-          <span id="impactLabel"></span>
-          <span id="scopeHint"></span>
         </div>
 
         <section class="properties-section">

@@ -1,5 +1,8 @@
 import { normalizeCssColorToHex } from "./color-utils.js";
 
+const AUTO_BREAKPOINT_SCOPE = "auto";
+const BASE_ONLY_PROPERTIES = new Set(["textContent", "href", "target"]);
+
 const elements = {
   canvasViewport: document.getElementById("canvasViewport"),
   canvasWorld: document.getElementById("canvasWorld"),
@@ -121,6 +124,7 @@ const canvas = {
     property: null,
     committedValue: null,
     previewValue: null,
+    scopeValue: AUTO_BREAKPOINT_SCOPE,
     committing: false,
   },
 };
@@ -368,6 +372,7 @@ function closeColorPicker() {
   canvas.colorPicker.property = null;
   canvas.colorPicker.committedValue = null;
   canvas.colorPicker.previewValue = null;
+  canvas.colorPicker.scopeValue = AUTO_BREAKPOINT_SCOPE;
 }
 
 async function commitColorValue(value = canvas.colorPicker.previewValue) {
@@ -379,7 +384,10 @@ async function commitColorValue(value = canvas.colorPicker.previewValue) {
   if (finalValue === state.committedValue) return;
   state.committing = true;
   try {
-    await applyProperty(state.property, finalValue, { keepColorPicker: true });
+    await applyProperty(state.property, finalValue, {
+      keepColorPicker: true,
+      scopeValue: state.scopeValue,
+    });
     state.committedValue = finalValue;
   } finally {
     state.committing = false;
@@ -432,6 +440,7 @@ function openColorPicker(trigger) {
   canvas.colorPicker.trigger = trigger;
   canvas.colorPicker.elementId = element.id;
   canvas.colorPicker.property = trigger.dataset.colorProperty;
+  canvas.colorPicker.scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
   const normalized = normalizeColorInput(trigger.dataset.colorValue);
   if (!normalized) throw new Error("当前颜色无法转换为可编辑格式。");
   canvas.colorPicker.committedValue = normalized;
@@ -1093,6 +1102,30 @@ function breakpointPreviewWidth(breakpointId) {
   return breakpoint?.minWidth ?? currentFrameEntry()?.frame.width ?? 0;
 }
 
+function selectedBreakpointForProperty(
+  element,
+  property,
+  frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
+  if (BASE_ONLY_PROPERTIES.has(property)) return "base";
+  if (scopeValue !== AUTO_BREAKPOINT_SCOPE
+    && canvas.server?.breakpoints?.some((breakpoint) => breakpoint.id === scopeValue)) {
+    return scopeValue;
+  }
+  return effectivePropertyResolution(element, property, frame.width)?.breakpoint
+    || activeBreakpoint(frame.width).id;
+}
+
+function breakpointAffectsFrame(element, property, breakpointId, width) {
+  const breakpoints = canvas.server?.breakpoints || [];
+  const selectedIndex = breakpoints.findIndex((breakpoint) => breakpoint.id === breakpointId);
+  if (selectedIndex < 0 || breakpoints[selectedIndex].minWidth > width) return false;
+  const resolved = effectivePropertyResolution(element, property, width);
+  const resolvedIndex = breakpoints.findIndex((breakpoint) => breakpoint.id === resolved?.breakpoint);
+  return resolvedIndex <= selectedIndex;
+}
+
 function resolvedProperty(element, property, width) {
   const definition = element?.properties?.[property];
   if (!definition) return null;
@@ -1148,7 +1181,7 @@ function effectivePropertyResolution(element, property, width) {
 function propertyFrameEffectSummary(element, property, breakpoint) {
   const frames = currentGroup()?.frames || [];
   const affectedFrames = frames.filter((frame) => (
-    effectivePropertyResolution(element, property, frame.width)?.breakpoint === breakpoint
+    breakpointAffectsFrame(element, property, breakpoint, frame.width)
   ));
   const activeEntry = currentFrameEntry();
   const activeResolved = activeEntry
@@ -1934,8 +1967,16 @@ function previewTargetInFrames(elementId, value) {
   }
 }
 
-function previewStyleInFrames(elementId, property, value) {
+function previewStyleInFrames(
+  elementId,
+  property,
+  value,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
   if (!PREVIEW_STYLE_PROPERTIES.has(property)) return;
+  const element = elementForSelection();
+  const sourceFrame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const breakpoint = selectedBreakpointForProperty(element, property, sourceFrame, scopeValue);
   const numericProperties = new Set([
     "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
     "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius",
@@ -1947,6 +1988,9 @@ function previewStyleInFrames(elementId, property, value) {
     : String(value ?? "");
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    const frameValue = cssValue && breakpointAffectsFrame(element, property, breakpoint, frame.width)
+      ? cssValue
+      : "";
     iframe?.contentWindow?.postMessage({
       type: "vcc:preview-style",
       frameId: frame.id,
@@ -1956,7 +2000,7 @@ function previewStyleInFrames(elementId, property, value) {
       runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
       runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
       property,
-      value: cssValue,
+      value: frameValue,
     }, "*");
   }
 }
@@ -1984,11 +2028,16 @@ function settleStylePreviewInFrames(element, property, expectedToken, selection)
   return settlementId;
 }
 
-function previewPropertyInFrames(elementId, property, value) {
+function previewPropertyInFrames(
+  elementId,
+  property,
+  value,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
   if (property === "textContent") previewTextInFrames(elementId, value);
   if (property === "href") previewHrefInFrames(elementId, value);
   if (property === "target") previewTargetInFrames(elementId, value);
-  if (PREVIEW_STYLE_PROPERTIES.has(property)) previewStyleInFrames(elementId, property, value);
+  if (PREVIEW_STYLE_PROPERTIES.has(property)) previewStyleInFrames(elementId, property, value, scopeValue);
 }
 
 function setGeometryPropertyInSelection(property) {
@@ -2312,20 +2361,25 @@ function renderBreadcrumbs() {
 
 function renderBreakpointOptions() {
   if (!canvas.server) return;
-  const currentValue = elements.breakpointScope.value;
+  const currentValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
   const friendlyNames = {
     sm: "小屏及以上",
     md: "平板及以上",
     lg: "桌面及以上",
     xl: "大屏及以上",
   };
-  elements.breakpointScope.innerHTML = canvas.server.breakpoints.map((breakpoint) => `
+  elements.breakpointScope.innerHTML = `
+    <option value="${AUTO_BREAKPOINT_SCOPE}">自动 · 当前视窗有效样式</option>
+  ` + canvas.server.breakpoints.map((breakpoint) => `
     <option value="${breakpoint.id}">${breakpoint.minWidth
       ? `${friendlyNames[breakpoint.id] || breakpoint.label} · ≥${breakpoint.minWidth}px`
-      : "默认样式"}</option>
+      : "全部尺寸 · 基础样式"}</option>
   `).join("");
-  if (canvas.server.breakpoints.some((breakpoint) => breakpoint.id === currentValue)) {
+  if (currentValue === AUTO_BREAKPOINT_SCOPE
+    || canvas.server.breakpoints.some((breakpoint) => breakpoint.id === currentValue)) {
     elements.breakpointScope.value = currentValue;
+  } else {
+    elements.breakpointScope.value = AUTO_BREAKPOINT_SCOPE;
   }
 }
 
@@ -2674,7 +2728,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
     : livePreview
       ? "Live Preview"
       : `Revision ${canvas.server.revision}`;
-  elements.breakpointScope.disabled = livePreview && !liveMapped;
+  elements.breakpointScope.disabled = !editEnabled || (livePreview && !liveMapped);
   elements.codeScope.disabled = livePreview && !liveMapped;
   renderBreakpointOptions();
   renderCodeScopeOptions(element, liveMapped);
@@ -2748,11 +2802,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
   elements.selectionDepth.textContent = `层级 ${canvas.selection.depth}`;
   if (resetBreakpoint) {
     elements.codeScope.value = "instance";
-    const firstProperty = liveMapped
-      ? element.editableProperties?.[0]
-      : Object.keys(element.properties)[0];
-    const resolved = firstProperty ? effectivePropertyResolution(element, firstProperty, frame.width) : null;
-    elements.breakpointScope.value = resolved?.breakpoint || activeBreakpoint(frame.width).id;
+    elements.breakpointScope.value = AUTO_BREAKPOINT_SCOPE;
   }
   updateScopeHint();
   renderBreadcrumbs();
@@ -2789,18 +2839,25 @@ function renderInspector({ resetBreakpoint = false } = {}) {
     runtimeProperties: { ...(canvas.selection.runtimeProperties || {}) },
     runtimePath: normalizedRuntimePath(canvas.selection.runtimePath),
   } : null;
+  const renderedScope = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
 
   for (const input of elements.propertyList.querySelectorAll(".property-input")) {
     input.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(input.dataset.property));
-    input.addEventListener("focus", () => setGeometryPropertyInSelection(input.dataset.property));
-    input.addEventListener("blur", () => setGeometryPropertyInSelection(null));
+    input.addEventListener("focus", () => {
+      setGeometryPropertyInSelection(input.dataset.property);
+      updateScopeHint(input.dataset.property);
+    });
+    input.addEventListener("blur", () => {
+      setGeometryPropertyInSelection(null);
+      updateScopeHint();
+    });
     let committedValue = input.value;
     let committing = false;
     const commit = () => {
       if (input.value === committedValue || committing) return;
       const nextValue = input.value;
       committing = true;
-      applyProperty(input.dataset.property, nextValue, { selection: renderedSelection })
+      applyProperty(input.dataset.property, nextValue, { selection: renderedSelection, scopeValue: renderedScope })
         .then((result) => {
           committedValue = nextValue;
           if (result?.selectionStillCurrent && PREVIEW_STYLE_PROPERTIES.has(input.dataset.property)) {
@@ -2812,7 +2869,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
                 renderedSelection,
               );
             } else if (sameSelectionIdentity(renderedSelection)) {
-              previewPropertyInFrames(element.id, input.dataset.property, "");
+              previewPropertyInFrames(element.id, input.dataset.property, "", renderedScope);
             }
           }
         })
@@ -2820,7 +2877,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
           input.value = committedValue;
           if (sameSelectionIdentity(renderedSelection)
             && (["text", "enum"].includes(input.dataset.kind) || input.type === "number")) {
-            previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+            previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           }
           handleActionError(error);
         })
@@ -2829,24 +2886,24 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         });
     };
     if (input.dataset.kind === "text") {
-      input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+      input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") commit();
       });
       input.addEventListener("blur", commit);
     } else if (input.dataset.kind === "enum") {
-      input.addEventListener("change", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+      input.addEventListener("change", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if (event.key === "Enter") {
@@ -2857,13 +2914,13 @@ function renderInspector({ resetBreakpoint = false } = {}) {
       input.addEventListener("blur", commit);
     } else {
       if (input.type === "number") {
-        input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+        input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
       }
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if (event.key !== "Enter") return;
@@ -2880,8 +2937,14 @@ function renderInspector({ resetBreakpoint = false } = {}) {
 
   for (const trigger of elements.propertyList.querySelectorAll("[data-color-property]")) {
     trigger.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(trigger.dataset.colorProperty));
-    trigger.addEventListener("focus", () => setGeometryPropertyInSelection(trigger.dataset.colorProperty));
-    trigger.addEventListener("blur", () => setGeometryPropertyInSelection(null));
+    trigger.addEventListener("focus", () => {
+      setGeometryPropertyInSelection(trigger.dataset.colorProperty);
+      updateScopeHint(trigger.dataset.colorProperty);
+    });
+    trigger.addEventListener("blur", () => {
+      setGeometryPropertyInSelection(null);
+      updateScopeHint();
+    });
     trigger.addEventListener("click", () => openColorPicker(trigger));
   }
   for (const input of elements.propertyList.querySelectorAll(".alignment-choice")) {
@@ -2906,8 +2969,8 @@ function renderInspector({ resetBreakpoint = false } = {}) {
   }
 }
 
-function updateScopeHint() {
-  const breakpoint = elements.breakpointScope.value || "base";
+function updateScopeHint(property = null) {
+  const scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
   const element = elementForSelection();
   const object = selectionObject(element);
   const codeLabels = codeScopeLabels(element);
@@ -2923,26 +2986,45 @@ function updateScopeHint() {
     elements.scopeHint.textContent = "选择元素后，这里会说明修改会影响哪些内容和屏幕。";
     return;
   }
+  if (scopeValue === AUTO_BREAKPOINT_SCOPE && !property) {
+    elements.impactLabel.textContent = "自动 · 当前视窗";
+    elements.scopeHint.textContent = `修改${object.current}时，将按每个属性在当前视窗实际生效的响应式层级写入；聚焦属性可预览具体影响视窗。`;
+    return;
+  }
+  const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const breakpoint = property
+    ? selectedBreakpointForProperty(element, property, frame, scopeValue)
+    : scopeValue;
   const breakpointDefinition = canvas.server?.breakpoints?.find((item) => item.id === breakpoint);
   const screenDescription = breakpoint === "base"
-    ? "未单独设置专属样式的屏幕"
-    : `宽度达到 ${breakpointDefinition?.minWidth || 0}px，且未被更大断点覆盖的屏幕`;
+    ? "基础样式层级"
+    : `${breakpointDefinition?.label || breakpoint} · ≥${breakpointDefinition?.minWidth || 0}px`;
   const activeFrameWarning = activeFrameBreakpointWarning(element, breakpoint);
-  elements.impactLabel.textContent = codeLabels.instance;
-  const scopeMessage = `将只修改${object.current}，并在${screenDescription}中生效。写入前会自动验证实例隔离；无法隔离时停止修改。`;
+  const effect = property ? propertyFrameEffectSummary(element, property, breakpoint) : null;
+  const effectMessage = effect
+    ? effect.affectedFrames.length
+      ? `预计影响：${effect.affectedFrames.map((candidate) => `${candidate.label} ${candidate.width}`).join("、")}。`
+      : "当前画布没有展示这个范围实际生效的视窗。"
+    : "聚焦一个属性后会显示预计影响的视窗。";
+  elements.impactLabel.textContent = scopeValue === AUTO_BREAKPOINT_SCOPE
+    ? `自动 · ${breakpoint}`
+    : screenDescription;
+  const scopeMessage = `将只修改${object.current}，写入${screenDescription}。${effectMessage} 写入前会验证实例隔离。`;
   elements.scopeHint.textContent = [scopeMessage, activeFrameWarning].filter(Boolean).join(" ");
 }
 
-async function applyProperty(property, value, { keepColorPicker = false, selection = canvas.selection } = {}) {
+async function applyProperty(property, value, {
+  keepColorPicker = false,
+  selection = canvas.selection,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+} = {}) {
   requireEditMode();
   const element = elementForSelection(selection);
   if (!element) throw new Error("请先选择一个元素。");
   requireSourceServiceOnline();
   elements.writeStatus.textContent = "正在保存修改…";
   const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
-  const breakpoint = ["textContent", "href", "target"].includes(property)
-    ? "base"
-    : effectivePropertyResolution(element, property, frame.width)?.breakpoint || activeBreakpoint(frame.width).id;
+  const breakpoint = selectedBreakpointForProperty(element, property, frame, scopeValue);
   const next = await requestJson("/api/style", {
     method: "POST",
     body: JSON.stringify({
@@ -2988,7 +3070,8 @@ async function applyAlignment(horizontal, vertical) {
   const element = elementForSelection();
   if (!element || element.layout !== "flex") throw new Error("请先选择一个 Flex 容器。");
   if (elements.codeScope.value !== "instance") return;
-  const breakpoint = elements.breakpointScope.value || "base";
+  const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const breakpoint = selectedBreakpointForProperty(element, "alignItems", frame);
   const column = element.classes.includes("flex-col");
   const updates = column
     ? [
@@ -3042,7 +3125,6 @@ async function applyAbsoluteMove(data) {
   const element = canvas.server.model.elements.find((candidate) => candidate.id === data.targetId);
   const entry = currentFrameEntry();
   if (!element || !entry || element.layout !== "absolute") return;
-  const breakpoint = elements.breakpointScope.value || "base";
   const updates = [];
   for (const [positiveProperty, negativeProperty, delta] of [
     ["left", "right", data.dx],
@@ -3056,7 +3138,7 @@ async function applyAbsoluteMove(data) {
       elementId: element.id,
       property,
       value: normalizePixelValue(property, Math.max(0, current + delta * direction)),
-      breakpoint,
+      breakpoint: selectedBreakpointForProperty(element, property, entry.frame),
       codeScope: "instance",
     });
   }
@@ -3084,6 +3166,11 @@ async function applyGapDrag(data) {
   if (!element?.properties?.gap) return;
   elements.codeScope.value = "instance";
   const value = normalizePixelValue("gap", data.value);
+  const breakpoint = selectedBreakpointForProperty(
+    element,
+    "gap",
+    currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+  );
   const next = await requestJson("/api/style", {
     method: "POST",
     body: JSON.stringify({
@@ -3093,7 +3180,7 @@ async function applyGapDrag(data) {
       elementId: element.id,
       property: "gap",
       value,
-      breakpoint: elements.breakpointScope.value || "base",
+      breakpoint,
       codeScope: "instance",
       description: `拖动 ${element.id} 子元素间距`,
     }),
@@ -3568,7 +3655,13 @@ function bindControls() {
   elements.zoomLabel.addEventListener("click", fitCanvas);
   elements.fitButton.addEventListener("click", fitCanvas);
   elements.breakpointScope.addEventListener("change", () => {
-    updateScopeHint();
+    closeColorPicker();
+    const element = elementForSelection();
+    if (element) {
+      for (const property of PREVIEW_STYLE_PROPERTIES) {
+        if (element.properties?.[property]) previewStyleInFrames(element.id, property, "");
+      }
+    }
     renderInspector();
   });
   elements.collapseInspectorButton.addEventListener("click", () => {
