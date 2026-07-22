@@ -2388,42 +2388,71 @@ export function updateComponentCallsiteStyleSources({
   property,
   value,
   breakpoint = "base",
+  updates = null,
 }) {
-  if (!BREAKPOINTS.some((candidate) => candidate.id === breakpoint)) {
-    throw new Error(`Unsupported breakpoint: ${breakpoint}`);
+  const normalizedUpdates = Array.isArray(updates) && updates.length
+    ? updates
+    : [{ property, value, breakpoint }];
+  for (const update of normalizedUpdates) {
+    if (!BREAKPOINTS.some((candidate) => candidate.id === (update.breakpoint || "base"))) {
+      throw new Error(`Unsupported breakpoint: ${update.breakpoint}`);
+    }
   }
   const sameSource = definitionSourcePath === callsiteSourcePath;
-  const callsiteChange = updateComponentCallsiteClassName(callsiteSource, {
-    sourceStart: callsiteSourceStart,
-    property,
-    value,
-    breakpoint,
-  });
-  const definitionInput = sameSource ? callsiteChange.source : definitionSource;
+  let nextCallsiteSource = callsiteSource;
+  const callsiteChanges = [];
+  for (const update of normalizedUpdates) {
+    const change = updateComponentCallsiteClassName(nextCallsiteSource, {
+      sourceStart: callsiteSourceStart,
+      property: update.property,
+      value: update.value,
+      breakpoint: update.breakpoint || "base",
+    });
+    nextCallsiteSource = change.source;
+    callsiteChanges.push({
+      ...change,
+      property: update.property,
+      value: update.value,
+      breakpoint: update.breakpoint || "base",
+    });
+  }
+  const definitionInput = sameSource ? nextCallsiteSource : definitionSource;
   const definitionChange = updateComponentDefinitionClassName(definitionInput, {
     componentName,
     rootSourceStart: definitionRootSourceStart,
   });
   const finalDefinitionSource = definitionChange.source;
-  const finalCallsiteSource = sameSource ? finalDefinitionSource : callsiteChange.source;
+  const finalCallsiteSource = sameSource ? finalDefinitionSource : nextCallsiteSource;
+  const primary = callsiteChanges[0];
+  const instanceOverride = {
+    version: "InstanceOverrideTarget/v1",
+    strategy: "component-callsite-class",
+    componentName,
+    definitionSourcePath,
+    callsiteSourcePath,
+    callsiteSourceId,
+  };
   return {
     definitionSource: finalDefinitionSource,
     callsiteSource: finalCallsiteSource,
-    changed: definitionChange.changed || callsiteChange.changed,
+    changed: definitionChange.changed || callsiteChanges.some((change) => change.changed),
     elementId,
-    property,
-    breakpoint,
-    value,
-    beforeToken: callsiteChange.beforeToken,
-    afterToken: callsiteChange.afterToken,
-    instanceOverride: {
-      version: "InstanceOverrideTarget/v1",
-      strategy: "component-callsite-class",
-      componentName,
-      definitionSourcePath,
-      callsiteSourcePath,
-      callsiteSourceId,
-    },
+    property: primary.property,
+    breakpoint: primary.breakpoint,
+    value: primary.value,
+    beforeToken: primary.beforeToken,
+    afterToken: primary.afterToken,
+    instanceOverride,
+    changes: callsiteChanges.map((change) => ({
+      elementId,
+      property: change.property,
+      breakpoint: change.breakpoint,
+      value: change.value,
+      beforeToken: change.beforeToken,
+      afterToken: change.afterToken,
+      changed: change.changed,
+      instanceOverride,
+    })),
   };
 }
 

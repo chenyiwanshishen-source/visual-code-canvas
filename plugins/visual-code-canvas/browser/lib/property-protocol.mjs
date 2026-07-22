@@ -31,6 +31,7 @@ export const BREAKPOINTS = [
   { id: "md", label: "md", minWidth: 768 },
   { id: "lg", label: "lg", minWidth: 1024 },
   { id: "xl", label: "xl", minWidth: 1280 },
+  { id: "2xl", label: "2xl", minWidth: 1536 },
 ];
 
 const BREAKPOINT_IDS = new Set(BREAKPOINTS.map((breakpoint) => breakpoint.id));

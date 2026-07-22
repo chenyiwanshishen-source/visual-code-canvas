@@ -1113,8 +1113,44 @@ function selectedBreakpointForProperty(
     && canvas.server?.breakpoints?.some((breakpoint) => breakpoint.id === scopeValue)) {
     return scopeValue;
   }
-  return effectivePropertyResolution(element, property, frame.width)?.breakpoint
-    || activeBreakpoint(frame.width).id;
+  return activeBreakpoint(frame.width).id;
+}
+
+function responsiveScopeRange(
+  element,
+  property,
+  frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
+  const breakpoints = canvas.server?.breakpoints || [];
+  const breakpoint = selectedBreakpointForProperty(element, property, frame, scopeValue);
+  const startIndex = breakpoints.findIndex((candidate) => candidate.id === breakpoint);
+  const closed = scopeValue === AUTO_BREAKPOINT_SCOPE && !BASE_ONLY_PROPERTIES.has(property);
+  return {
+    breakpoint,
+    start: startIndex >= 0 ? breakpoints[startIndex] : null,
+    end: closed && startIndex >= 0 ? breakpoints[startIndex + 1] || null : null,
+    closed,
+  };
+}
+
+function responsivePropertyUpdates(
+  element,
+  property,
+  value,
+  frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
+  const range = responsiveScopeRange(element, property, frame, scopeValue);
+  const updates = [{ property, value, breakpoint: range.breakpoint }];
+  if (range.end) {
+    const restore = effectivePropertyResolution(element, property, range.end.minWidth);
+    if (restore?.value == null) {
+      throw new Error(`无法确定 ${range.end.label} 档位的原值，已停止当前视窗范围写入。`);
+    }
+    updates.push({ property, value: restore.value, breakpoint: range.end.id });
+  }
+  return { ...range, updates };
 }
 
 function breakpointAffectsFrame(element, property, breakpointId, width) {
@@ -1124,6 +1160,22 @@ function breakpointAffectsFrame(element, property, breakpointId, width) {
   const resolved = effectivePropertyResolution(element, property, width);
   const resolvedIndex = breakpoints.findIndex((breakpoint) => breakpoint.id === resolved?.breakpoint);
   return resolvedIndex <= selectedIndex;
+}
+
+function responsiveScopeAffectsFrame(
+  element,
+  property,
+  breakpointId,
+  width,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  sourceFrame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+) {
+  if (scopeValue !== AUTO_BREAKPOINT_SCOPE || BASE_ONLY_PROPERTIES.has(property)) {
+    return breakpointAffectsFrame(element, property, breakpointId, width);
+  }
+  const range = responsiveScopeRange(element, property, sourceFrame, scopeValue);
+  if (!range.start || width < range.start.minWidth) return false;
+  return !range.end || width < range.end.minWidth;
 }
 
 function resolvedProperty(element, property, width) {
@@ -1178,10 +1230,16 @@ function effectivePropertyResolution(element, property, width) {
     : resolved;
 }
 
-function propertyFrameEffectSummary(element, property, breakpoint) {
+function propertyFrameEffectSummary(
+  element,
+  property,
+  breakpoint,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  sourceFrame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+) {
   const frames = currentGroup()?.frames || [];
   const affectedFrames = frames.filter((frame) => (
-    breakpointAffectsFrame(element, property, breakpoint, frame.width)
+    responsiveScopeAffectsFrame(element, property, breakpoint, frame.width, scopeValue, sourceFrame)
   ));
   const activeEntry = currentFrameEntry();
   const activeResolved = activeEntry
@@ -1195,8 +1253,8 @@ function propertyFrameEffectSummary(element, property, breakpoint) {
   };
 }
 
-function propertyFrameEffectMessage(element, property, breakpoint) {
-  const effect = propertyFrameEffectSummary(element, property, breakpoint);
+function propertyFrameEffectMessage(element, property, breakpoint, scopeValue, sourceFrame) {
+  const effect = propertyFrameEffectSummary(element, property, breakpoint, scopeValue, sourceFrame);
   const affectedLabel = effect.affectedFrames.length
     ? `生效：${effect.affectedFrames.map((frame) => `${frame.label} ${frame.width}`).join("、")}`
     : "当前画布没有展示这个断点实际生效的视窗";
@@ -1988,7 +2046,14 @@ function previewStyleInFrames(
     : String(value ?? "");
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
-    const frameValue = cssValue && breakpointAffectsFrame(element, property, breakpoint, frame.width)
+    const frameValue = cssValue && responsiveScopeAffectsFrame(
+      element,
+      property,
+      breakpoint,
+      frame.width,
+      scopeValue,
+      sourceFrame,
+    )
       ? cssValue
       : "";
     iframe?.contentWindow?.postMessage({
@@ -2367,9 +2432,10 @@ function renderBreakpointOptions() {
     md: "平板及以上",
     lg: "桌面及以上",
     xl: "大屏及以上",
+    "2xl": "超大屏及以上",
   };
   elements.breakpointScope.innerHTML = `
-    <option value="${AUTO_BREAKPOINT_SCOPE}">自动 · 当前视窗有效样式</option>
+    <option value="${AUTO_BREAKPOINT_SCOPE}">当前视窗档位</option>
   ` + canvas.server.breakpoints.map((breakpoint) => `
     <option value="${breakpoint.id}">${breakpoint.minWidth
       ? `${friendlyNames[breakpoint.id] || breakpoint.label} · ≥${breakpoint.minWidth}px`
@@ -2987,8 +3053,13 @@ function updateScopeHint(property = null) {
     return;
   }
   if (scopeValue === AUTO_BREAKPOINT_SCOPE && !property) {
-    elements.impactLabel.textContent = "自动 · 当前视窗";
-    elements.scopeHint.textContent = `修改${object.current}时，将按每个属性在当前视窗实际生效的响应式层级写入；聚焦属性可预览具体影响视窗。`;
+    const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+    const range = responsiveScopeRange(element, "fontSize", frame, scopeValue);
+    const interval = range.end
+      ? `${range.start?.minWidth || 0}–${range.end.minWidth - 1}px`
+      : `≥${range.start?.minWidth || 0}px`;
+    elements.impactLabel.textContent = `当前档位 · ${range.breakpoint}`;
+    elements.scopeHint.textContent = `修改${object.current}时，只影响当前 ${interval} 响应式区间；聚焦属性可预览具体影响视窗。`;
     return;
   }
   const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
@@ -3000,16 +3071,20 @@ function updateScopeHint(property = null) {
     ? "基础样式层级"
     : `${breakpointDefinition?.label || breakpoint} · ≥${breakpointDefinition?.minWidth || 0}px`;
   const activeFrameWarning = activeFrameBreakpointWarning(element, breakpoint);
-  const effect = property ? propertyFrameEffectSummary(element, property, breakpoint) : null;
+  const effect = property ? propertyFrameEffectSummary(element, property, breakpoint, scopeValue, frame) : null;
   const effectMessage = effect
     ? effect.affectedFrames.length
       ? `预计影响：${effect.affectedFrames.map((candidate) => `${candidate.label} ${candidate.width}`).join("、")}。`
       : "当前画布没有展示这个范围实际生效的视窗。"
     : "聚焦一个属性后会显示预计影响的视窗。";
+  const range = property ? responsiveScopeRange(element, property, frame, scopeValue) : null;
   elements.impactLabel.textContent = scopeValue === AUTO_BREAKPOINT_SCOPE
-    ? `自动 · ${breakpoint}`
+    ? `当前档位 · ${breakpoint}`
     : screenDescription;
-  const scopeMessage = `将只修改${object.current}，写入${screenDescription}。${effectMessage} 写入前会验证实例隔离。`;
+  const rangeDescription = range?.end
+    ? `${range.start?.minWidth || 0}–${range.end.minWidth - 1}px 区间，并在 ${range.end.label} 恢复原值`
+    : range?.closed ? `≥${range.start?.minWidth || 0}px 的最后档位` : screenDescription;
+  const scopeMessage = `将只修改${object.current}，写入${rangeDescription}。${effectMessage} 写入前会验证实例隔离。`;
   elements.scopeHint.textContent = [scopeMessage, activeFrameWarning].filter(Boolean).join(" ");
 }
 
@@ -3024,26 +3099,31 @@ async function applyProperty(property, value, {
   requireSourceServiceOnline();
   elements.writeStatus.textContent = "正在保存修改…";
   const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
-  const breakpoint = selectedBreakpointForProperty(element, property, frame, scopeValue);
-  const next = await requestJson("/api/style", {
+  const plan = responsivePropertyUpdates(element, property, value, frame, scopeValue);
+  const common = {
+    elementId: element.id,
+    expectedHash: element.sourceHash || canvas.server.sourceHash,
+    mappingRevision: element.mappingRevision,
+    locatorFingerprint: element.locatorFingerprint,
+    runtimeValue: selection?.runtimeValue || null,
+    runtimeInstancePath: selection?.runtimePath || null,
+    codeScope: "instance",
+  };
+  const next = await requestJson("/api/styles", {
     method: "POST",
     body: JSON.stringify({
-      expectedHash: element.sourceHash || canvas.server.sourceHash,
+      expectedHash: common.expectedHash,
       mappingRevision: element.mappingRevision,
       locatorFingerprint: element.locatorFingerprint,
-      elementId: element.id,
-      property,
-      value,
-      runtimeValue: selection?.runtimeValue || null,
-      runtimeInstancePath: selection?.runtimePath || null,
-      breakpoint,
-      codeScope: "instance",
-      description: `${element.id}.${property} @ ${breakpoint}`,
+      updates: plan.updates.map((update) => ({ ...common, ...update })),
+      description: `${element.id}.${property} @ ${plan.breakpoint}${plan.end ? `..<${plan.end.id}` : ""}`,
     }),
   });
   recordSourceOperation(next, `${element.id}.${property}`);
   canvas.server = next;
-  const change = next.changes?.at(-1);
+  const change = next.changes?.find((candidate) => (
+    candidate.property === property && candidate.breakpoint === plan.breakpoint
+  )) || next.changes?.[0];
   const selectionStillCurrent = sameSelectionIdentity(selection);
   if (change?.changed && property === "textContent" && element.textSourceKind === "jsx-static-data" && selectionStillCurrent) {
     canvas.selection.runtimeValue = String(value);
@@ -3051,7 +3131,7 @@ async function applyProperty(property, value, {
   const nextElement = next.model?.elements?.find((candidate) => candidate.id === element.id) || element;
   const frameEffect = ["textContent", "href", "target"].includes(property)
     ? ""
-    : propertyFrameEffectMessage(nextElement, property, breakpoint);
+    : propertyFrameEffectMessage(nextElement, property, plan.breakpoint, scopeValue, frame);
   elements.writeStatus.textContent = change?.changed
     ? `已写入 ${change.beforeToken || "新建"} → ${change.afterToken}${frameEffect}`
     : `${change?.afterToken || property} 已是当前值`;
@@ -3071,9 +3151,9 @@ async function applyAlignment(horizontal, vertical) {
   if (!element || element.layout !== "flex") throw new Error("请先选择一个 Flex 容器。");
   if (elements.codeScope.value !== "instance") return;
   const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
-  const breakpoint = selectedBreakpointForProperty(element, "alignItems", frame);
+  const scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
   const column = element.classes.includes("flex-col");
-  const updates = column
+  const propertyUpdates = column
     ? [
         { property: "alignItems", value: horizontal },
         { property: "justifyContent", value: vertical },
@@ -3082,6 +3162,15 @@ async function applyAlignment(horizontal, vertical) {
         { property: "justifyContent", value: horizontal },
         { property: "alignItems", value: vertical },
       ];
+  const plans = propertyUpdates.map((update) => responsivePropertyUpdates(
+    element,
+    update.property,
+    update.value,
+    frame,
+    scopeValue,
+  ));
+  const updates = plans.flatMap((plan) => plan.updates);
+  const selection = canvas.selection;
   elements.writeStatus.textContent = "正在写入布局对齐…";
   const next = await requestJson("/api/styles", {
     method: "POST",
@@ -3094,11 +3183,12 @@ async function applyAlignment(horizontal, vertical) {
         expectedHash: element.sourceHash,
         mappingRevision: element.mappingRevision,
         locatorFingerprint: element.locatorFingerprint,
+        runtimeValue: selection?.runtimeValue || null,
+        runtimeInstancePath: selection?.runtimePath || null,
         ...update,
-        breakpoint,
         codeScope: "instance",
       })),
-      description: `${element.id}.alignment @ ${breakpoint}`,
+      description: `${element.id}.alignment @ ${plans[0].breakpoint}${plans[0].end ? `..<${plans[0].end.id}` : ""}`,
     }),
   });
   recordSourceOperation(next, `${element.id}.alignment`);
@@ -3134,13 +3224,16 @@ async function applyAbsoluteMove(data) {
     if (!property) continue;
     const current = resolvedProperty(element, property, entry.frame.width)?.value || 0;
     const direction = property === negativeProperty ? -1 : 1;
-    updates.push({
+    const value = normalizePixelValue(property, Math.max(0, current + delta * direction));
+    updates.push(...responsivePropertyUpdates(element, property, value, entry.frame).updates.map((update) => ({
       elementId: element.id,
-      property,
-      value: normalizePixelValue(property, Math.max(0, current + delta * direction)),
-      breakpoint: selectedBreakpointForProperty(element, property, entry.frame),
+      mappingRevision: element.mappingRevision,
+      locatorFingerprint: element.locatorFingerprint,
+      runtimeValue: canvas.selection?.runtimeValue || null,
+      runtimeInstancePath: canvas.selection?.runtimePath || null,
+      ...update,
       codeScope: "instance",
-    });
+    })));
   }
   if (!updates.length) return;
   const next = await requestJson("/api/styles", {
@@ -3166,23 +3259,32 @@ async function applyGapDrag(data) {
   if (!element?.properties?.gap) return;
   elements.codeScope.value = "instance";
   const value = normalizePixelValue("gap", data.value);
-  const breakpoint = selectedBreakpointForProperty(
+  const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
+  const plan = responsivePropertyUpdates(
     element,
     "gap",
-    currentFrameEntry()?.frame || FRAME_PRESETS.desktop,
+    value,
+    frame,
+    scopeValue,
   );
-  const next = await requestJson("/api/style", {
+  const next = await requestJson("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: element.sourceHash || canvas.server.sourceHash,
       mappingRevision: element.mappingRevision,
       locatorFingerprint: element.locatorFingerprint,
-      elementId: element.id,
-      property: "gap",
-      value,
-      breakpoint,
-      codeScope: "instance",
-      description: `拖动 ${element.id} 子元素间距`,
+      updates: plan.updates.map((update) => ({
+        elementId: element.id,
+        expectedHash: element.sourceHash || canvas.server.sourceHash,
+        mappingRevision: element.mappingRevision,
+        locatorFingerprint: element.locatorFingerprint,
+        runtimeValue: canvas.selection?.runtimeValue || null,
+        runtimeInstancePath: canvas.selection?.runtimePath || null,
+        ...update,
+        codeScope: "instance",
+      })),
+      description: `拖动 ${element.id} 子元素间距 @ ${plan.breakpoint}${plan.end ? `..<${plan.end.id}` : ""}`,
     }),
   });
   recordSourceOperation(next, `拖动 ${element.id} 子元素间距`);

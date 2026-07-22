@@ -36,6 +36,17 @@ async function waitForHtml(url, predicate, timeoutMs = 20_000) {
   throw new Error("Timed out waiting for the Nextly HMR page to reflect the spacing transaction.");
 }
 
+function resolvedPropertyValue(state, element, property, width) {
+  let value = null;
+  for (const breakpoint of state.breakpoints || []) {
+    if (breakpoint.minWidth > width) break;
+    if (element?.properties?.[property]?.scopes?.[breakpoint.id]?.value != null) {
+      value = element.properties[property].scopes[breakpoint.id].value;
+    }
+  }
+  return value;
+}
+
 try {
   await cp(nextlyRoot, tempRoot, {
     recursive: true,
@@ -196,6 +207,54 @@ try {
   }
   await waitForHtml(typographyState.project.runtime.baseUrl, (html) => !html.includes("leading-[27.5px]"));
 
+  const rangeState = await requestJson("/api/state");
+  const rangeHtml = await waitForHtml(rangeState.project.runtime.baseUrl, () => true);
+  const rangeTarget = rangeState.model.elements.find((element) => (
+    element.locatorStatus === "stable"
+    && element.editableProperties?.includes("fontSize")
+    && element.writeTargets?.fontSize?.sourceAdapter === "tailwind-static-class"
+    && !element.writeTargets?.fontSize?.repeat
+    && element.className
+    && rangeHtml.includes(element.className)
+    && resolvedPropertyValue(rangeState, element, "fontSize", 1536) != null
+  ));
+  const restoreValue = resolvedPropertyValue(rangeState, rangeTarget, "fontSize", 1536);
+  if (!rangeTarget || restoreValue == null || !rangeState.breakpoints.some((breakpoint) => breakpoint.id === "2xl")) {
+    throw new Error("Nextly did not expose the 2xl boundary and a restorable font-size value.");
+  }
+  const rangeSourcePath = resolve(tempRoot, rangeTarget.sourcePath);
+  const originalRangeSource = await readFile(rangeSourcePath, "utf8");
+  const rangeValue = Number(restoreValue) === 21 ? 22 : 21;
+  const rangeWrite = await requestJson("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: rangeTarget.sourceHash,
+      mappingRevision: rangeTarget.mappingRevision,
+      locatorFingerprint: rangeTarget.locatorFingerprint,
+      description: "M3-A5.1 Nextly current viewport xl..<2xl",
+      updates: [
+        { elementId: rangeTarget.id, property: "fontSize", value: rangeValue, breakpoint: "xl", codeScope: "instance" },
+        { elementId: rangeTarget.id, property: "fontSize", value: restoreValue, breakpoint: "2xl", codeScope: "instance" },
+      ],
+    }),
+  });
+  const rangeTokens = rangeWrite.changes.map((change) => change.afterToken);
+  const rangeSource = await readFile(rangeSourcePath, "utf8");
+  if (
+    rangeWrite.changes.length !== 2
+    || rangeWrite.lastTransaction?.changes?.length !== 2
+    || !rangeTokens[0]?.startsWith("xl:")
+    || !rangeTokens[1]?.startsWith("2xl:")
+    || !rangeTokens.every((token) => rangeSource.includes(token))
+  ) {
+    throw new Error("Nextly current-viewport range did not write xl and 2xl restoration tokens atomically.");
+  }
+  await waitForHtml(rangeState.project.runtime.baseUrl, (html) => rangeTokens.every((token) => html.includes(token)));
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(rangeSourcePath, "utf8") !== originalRangeSource) {
+    throw new Error("Nextly current-viewport range Undo did not restore the exact original source.");
+  }
+
   process.stdout.write(`${JSON.stringify({
     ok: true,
     phase: "M3-A4.9-selected-instance-geometry",
@@ -217,6 +276,8 @@ try {
       "nextly-typography-computed-property-target",
       "nextly-font-weight-line-height-letter-spacing-commit-diff-hmr",
       "nextly-typography-stable-locator-undo",
+      "nextly-current-viewport-xl-2xl-atomic-writeback",
+      "nextly-current-viewport-range-undo",
     ],
   }, null, 2)}\n`);
 } finally {

@@ -902,9 +902,6 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
   if (targets.some((entry) => !entry.target)) {
     throw errorWithStatus("一个事务不能混合组件调用位置覆盖与其他源码写入。", 422, "LIVE_TRANSACTION_SCOPE");
   }
-  if (targets.length !== 1) {
-    throw errorWithStatus("当前组件实例事务一次只写入一个属性。", 422, "LIVE_TRANSACTION_SCOPE");
-  }
   const elementIds = new Set(targets.map((entry) => entry.mappedElement.id));
   const callsiteIds = new Set(targets.map((entry) => entry.target.usage.sourceId));
   if (elementIds.size !== 1 || callsiteIds.size !== 1) {
@@ -937,49 +934,40 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
     );
   }
 
-  let definitionAfterSource = definitionBeforeSource;
-  let callsiteAfterSource = callsiteBeforeSource;
-  const changes = [];
-  for (const { update, boundaryDecision } of targets) {
-    try {
-      const change = updateComponentCallsiteStyleSources({
-        definitionSource: definitionAfterSource,
-        callsiteSource: callsiteAfterSource,
-        componentName: metadata.componentName,
-        definitionRootSourceStart: mappedElement.sourceStart,
-        callsiteSourceStart: usage.sourceStart,
-        definitionSourcePath,
-        callsiteSourcePath,
-        callsiteSourceId: usage.sourceId,
-        elementId: mappedElement.id,
+  let componentChange;
+  try {
+    componentChange = updateComponentCallsiteStyleSources({
+      definitionSource: definitionBeforeSource,
+      callsiteSource: callsiteBeforeSource,
+      componentName: metadata.componentName,
+      definitionRootSourceStart: mappedElement.sourceStart,
+      callsiteSourceStart: usage.sourceStart,
+      definitionSourcePath,
+      callsiteSourcePath,
+      callsiteSourceId: usage.sourceId,
+      elementId: mappedElement.id,
+      updates: targets.map(({ update }) => ({
         property: update.property,
         value: update.value,
         breakpoint: update.breakpoint || "base",
-      });
-      definitionAfterSource = change.definitionSource;
-      callsiteAfterSource = change.callsiteSource;
-      changes.push({
-        elementId: change.elementId,
-        property: change.property,
-        breakpoint: change.breakpoint,
-        value: change.value,
-        beforeToken: change.beforeToken,
-        afterToken: change.afterToken,
-        changed: change.changed,
-        sourcePath: callsiteSourcePath,
-        locatorFingerprint: mappedElement.locatorFingerprint,
-        propertyOwner: mappedElement.propertyOwners?.[change.property] || null,
-        repeatTarget: null,
-        instanceOverride: change.instanceOverride,
-        boundaryDecision,
-      });
-    } catch (error) {
-      if (error?.code === "BOUNDARY_UNSUPPORTED") {
-        throw errorWithStatus(error.message, 422, "BOUNDARY_UNSUPPORTED");
-      }
-      throw error;
+      })),
+    });
+  } catch (error) {
+    if (error?.code === "BOUNDARY_UNSUPPORTED") {
+      throw errorWithStatus(error.message, 422, "BOUNDARY_UNSUPPORTED");
     }
+    throw error;
   }
+  const definitionAfterSource = componentChange.definitionSource;
+  const callsiteAfterSource = componentChange.callsiteSource;
+  const changes = componentChange.changes.map((change, index) => ({
+    ...change,
+    sourcePath: callsiteSourcePath,
+    locatorFingerprint: mappedElement.locatorFingerprint,
+    propertyOwner: mappedElement.propertyOwners?.[change.property] || null,
+    repeatTarget: null,
+    boundaryDecision: targets[index].boundaryDecision,
+  }));
 
   const candidates = definitionFilePath === callsiteFilePath
     ? [{

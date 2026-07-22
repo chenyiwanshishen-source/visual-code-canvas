@@ -238,6 +238,52 @@ if (
 ) {
   throw new Error(`Component callsite instance override is invalid: ${JSON.stringify(componentCallsiteOverride)}`);
 }
+const componentResponsiveRangeOverride = updateComponentCallsiteStyleSources({
+  definitionSource: componentDefinitionSource,
+  callsiteSource: componentCallsiteSource,
+  componentName: "Badge",
+  definitionRootSourceStart: componentDefinitionSource.indexOf("<span"),
+  callsiteSourceStart: componentCallsiteSource.indexOf("<Badge"),
+  definitionSourcePath: "src/Badge.tsx",
+  callsiteSourcePath: "src/Metrics.tsx",
+  callsiteSourceId: "src/Metrics.tsx:1:10",
+  elementId: "badge-root",
+  updates: [
+    { property: "fontSize", value: 20, breakpoint: "xl" },
+    { property: "fontSize", value: 16, breakpoint: "2xl" },
+  ],
+});
+if (
+  !componentResponsiveRangeOverride.callsiteSource.includes('className="xl:text-xl 2xl:text-base"')
+  || componentResponsiveRangeOverride.changes?.length !== 2
+  || componentResponsiveRangeOverride.changes[0]?.afterToken !== "xl:text-xl"
+  || componentResponsiveRangeOverride.changes[1]?.afterToken !== "2xl:text-base"
+) {
+  throw new Error("Component callsite closed responsive-range transaction is invalid.");
+}
+const sameFileComponentSource = `${componentDefinitionSource}\n${componentCallsiteSource}`;
+const sameFileResponsiveRangeOverride = updateComponentCallsiteStyleSources({
+  definitionSource: sameFileComponentSource,
+  callsiteSource: sameFileComponentSource,
+  componentName: "Badge",
+  definitionRootSourceStart: sameFileComponentSource.indexOf("<span"),
+  callsiteSourceStart: sameFileComponentSource.indexOf("<Badge"),
+  definitionSourcePath: "src/Metrics.tsx",
+  callsiteSourcePath: "src/Metrics.tsx",
+  callsiteSourceId: "src/Metrics.tsx:8:10",
+  elementId: "badge-root",
+  updates: [
+    { property: "fontSize", value: 20, breakpoint: "xl" },
+    { property: "fontSize", value: 16, breakpoint: "2xl" },
+  ],
+});
+if (
+  sameFileResponsiveRangeOverride.definitionSource !== sameFileResponsiveRangeOverride.callsiteSource
+  || !sameFileResponsiveRangeOverride.callsiteSource.includes('className="xl:text-xl 2xl:text-base"')
+  || !sameFileResponsiveRangeOverride.callsiteSource.includes("className?: string;")
+) {
+  throw new Error("Same-file component callsite closed responsive-range transaction is invalid.");
+}
 const duplicateLiveModel = parseLiveSourceModel(duplicateSource, { relativePath: "src/Duplicate.tsx" });
 if (
   duplicateLiveModel.elements.length !== 2
@@ -1019,15 +1065,18 @@ try {
     || !appSource.includes("function reconnectSourceService(")
     || !appSource.includes("restoreRequestedProject: true")
     || !appSource.includes('url.searchParams.set("project", projectPath)')
-    || !appSource.includes("function propertyFrameEffectMessage(element, property, breakpoint)")
+    || !appSource.includes("function propertyFrameEffectMessage(element, property, breakpoint, scopeValue, sourceFrame)")
     || !appSource.includes("function activeFrameBreakpointWarning(element, breakpoint)")
     || !appSource.includes("function effectivePropertyResolution(element, property, width)")
     || !appSource.includes("function breakpointPreviewWidth(breakpointId)")
     || !appSource.includes('const AUTO_BREAKPOINT_SCOPE = "auto"')
     || !appSource.includes("function selectedBreakpointForProperty(")
-    || !appSource.includes("function breakpointAffectsFrame(element, property, breakpointId, width)")
-    || !appSource.includes("breakpointAffectsFrame(element, property, breakpoint, frame.width)")
-    || !appSource.includes("const frameValue = cssValue && breakpointAffectsFrame")
+    || !appSource.includes("function responsiveScopeRange(")
+    || !appSource.includes("function responsivePropertyUpdates(")
+    || !appSource.includes("function responsiveScopeAffectsFrame(")
+    || !appSource.includes("const frameValue = cssValue && responsiveScopeAffectsFrame")
+    || !appSource.includes("在 ${range.end.label} 恢复原值")
+    || !appSource.includes("updates: plan.updates.map")
     || !appSource.includes("scopeValue: renderedScope")
     || !appSource.includes("const propertyWidth = breakpointPreviewWidth(elements.breakpointScope.value)")
     || !appSource.includes("renderInspector({ resetBreakpoint: frameChanged && Boolean(canvas.selection) })")
@@ -1194,19 +1243,24 @@ try {
     throw new Error("Base padding writeback failed.");
   }
 
-  const responsive = await json("/api/style", {
+  const responsive = await json("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: padding.sourceHash,
-      elementId: "card",
-      property: "padding",
-      value: 40,
-      breakpoint: "lg",
-      codeScope: "instance",
+      updates: [
+        { elementId: "card", property: "padding", value: 40, breakpoint: "xl", codeScope: "instance" },
+        { elementId: "card", property: "padding", value: 24, breakpoint: "2xl", codeScope: "instance" },
+      ],
+      description: "card.padding @ xl..<2xl",
     }),
   });
-  if (!responsive.source.includes("lg:p-10")) {
-    throw new Error("Breakpoint-scoped writeback failed.");
+  if (
+    !responsive.source.includes("xl:p-10")
+    || !responsive.source.includes("2xl:p-6")
+    || responsive.changes.length !== 2
+    || responsive.lastTransaction?.changes?.length !== 2
+  ) {
+    throw new Error("Closed responsive-range writeback was not committed atomically.");
   }
 
   const text = await json("/api/style", {
@@ -2088,6 +2142,7 @@ server.listen(port, "127.0.0.1");
       "active-frame-only-manual-refresh",
       "base-writeback",
       "breakpoint-writeback",
+      "closed-responsive-range-writeback",
       "static-jsx-text-writeback",
       "static-jsx-href-writeback",
       "static-jsx-target-writeback",
