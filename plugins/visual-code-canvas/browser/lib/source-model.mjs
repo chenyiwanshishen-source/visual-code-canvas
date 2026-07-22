@@ -1076,6 +1076,65 @@ function staticDataCandidates(arrayBindings, propertyName) {
   return candidates;
 }
 
+function staticObjectProperty(object, propertyName) {
+  return object?.properties?.find((candidate) => {
+    if (candidate.type !== "ObjectProperty" || candidate.computed) return false;
+    if (candidate.key.type === "Identifier") return candidate.key.name === propertyName;
+    return candidate.key.type === "StringLiteral" && candidate.key.value === propertyName;
+  }) || null;
+}
+
+function staticRepeatKeyValue(node) {
+  const value = unwrapExpression(node);
+  if (value?.type === "StringLiteral" || value?.type === "NumericLiteral") return String(value.value);
+  return null;
+}
+
+function resolveStaticRepeatKeyEvidence(repeatRoot, mapCallback, arrayBindings, source) {
+  if (repeatRoot?.type !== "JSXElement") return null;
+  const itemParameter = mapCallback?.params?.[0];
+  if (itemParameter?.type !== "Identifier") return null;
+  const keyAttribute = jsxAttribute(repeatRoot.openingElement, "key");
+  const keyExpression = unwrapExpression(keyAttribute?.value?.type === "JSXExpressionContainer"
+    ? keyAttribute.value.expression
+    : null);
+  if (
+    keyExpression?.type !== "MemberExpression"
+    || keyExpression.computed
+    || keyExpression.object?.type !== "Identifier"
+    || keyExpression.object.name !== itemParameter.name
+    || keyExpression.property?.type !== "Identifier"
+  ) return null;
+
+  const propertyName = keyExpression.property.name;
+  const candidates = [];
+  let complete = true;
+  arrayBindings.forEach(({ expression: arrayExpression, collectionName }, collectionIndex) => {
+    arrayExpression.elements.forEach((element, itemIndex) => {
+      const object = unwrapExpression(element);
+      const property = object?.type === "ObjectExpression"
+        ? staticObjectProperty(object, propertyName)
+        : null;
+      const stableKey = staticRepeatKeyValue(property?.value);
+      if (stableKey == null || !collectionName) {
+        complete = false;
+        return;
+      }
+      candidates.push({ collectionIndex, collectionName, itemIndex, stableKey });
+    });
+  });
+  if (!complete || candidates.length === 0) return null;
+  const stableKeys = candidates.map((candidate) => candidate.stableKey);
+  if (new Set(stableKeys).size !== stableKeys.length) return null;
+  return {
+    protocol: "StableRepeatKeyEvidence/v1",
+    propertyName,
+    expressionSource: source.slice(keyExpression.start, keyExpression.end),
+    candidateCount: candidates.length,
+    candidates,
+  };
+}
+
 function returnedJsxElement(callback) {
   const body = unwrapExpression(callback?.body);
   if (["JSXElement", "JSXFragment"].includes(body?.type)) return body;
@@ -1087,7 +1146,7 @@ function returnedJsxElement(callback) {
   return returns.length === 1 ? returns[0] : null;
 }
 
-function resolveStaticDataTextBinding(element, astIndex) {
+function resolveStaticDataTextBinding(element, astIndex, source) {
   const reference = directMemberTextReference(element);
   if (!reference) return null;
   const { parentByNode, arraysByName, calls } = astIndex;
@@ -1146,6 +1205,20 @@ function resolveStaticDataTextBinding(element, astIndex) {
   if (candidates.length === 0) return null;
   const repeatRoot = returnedJsxElement(mapCallback);
   if (!repeatRoot) return null;
+  const stableKeyEvidence = resolveStaticRepeatKeyEvidence(
+    repeatRoot,
+    mapCallback,
+    arrayBindings,
+    source,
+  );
+  if (stableKeyEvidence) {
+    for (const candidate of candidates) {
+      candidate.stableKey = stableKeyEvidence.candidates.find((keyCandidate) => (
+        keyCandidate.collectionIndex === candidate.collectionIndex
+        && keyCandidate.itemIndex === candidate.itemIndex
+      ))?.stableKey ?? null;
+    }
+  }
   let ownerDeclaration = ownerFunction;
   while (
     ownerDeclaration
@@ -1171,6 +1244,14 @@ function resolveStaticDataTextBinding(element, astIndex) {
     ownerFunctionStart: ownerDeclaration?.start ?? ownerFunction?.start ?? null,
     repeatCallbackStart: mapCallback.start,
     repeatCallbackEnd: mapCallback.end,
+    stableKeyEvidence: stableKeyEvidence
+      ? {
+          protocol: stableKeyEvidence.protocol,
+          propertyName: stableKeyEvidence.propertyName,
+          expressionSource: stableKeyEvidence.expressionSource,
+          candidateCount: stableKeyEvidence.candidateCount,
+        }
+      : null,
     repeatOverrideInsertPosition: repeatOverrideInsertPosition
       ?? ownerDeclaration?.start
       ?? ownerFunction?.start
@@ -1434,7 +1515,7 @@ function analyzeLiveSource(source, relativePath) {
         );
         const locatorOccurrence = 0;
         const id = liveElementId(relativePath, identity.locatorFingerprint, locatorOccurrence);
-        const textDataBinding = resolveStaticDataTextBinding(node, astIndex);
+        const textDataBinding = resolveStaticDataTextBinding(node, astIndex, source);
         entries.push({
           id,
           node,
@@ -1779,7 +1860,7 @@ function liveModelFromAnalysis(source, analysis, {
       if (tokens.some((token) => token.includes("["))) return "literal";
       return "tailwind-theme";
     };
-    const editableProperties = entry.locatorStatus === "stable"
+    let editableProperties = entry.locatorStatus === "stable"
       ? LIVE_EDITABLE_PROPERTIES.filter((property) => {
           if (!details.properties[property]) return false;
           if (property === "textContent") return Boolean(details.editableText);
@@ -1789,6 +1870,18 @@ function liveModelFromAnalysis(source, analysis, {
             && propertyTokenSource(property, details.properties[property]) !== "css-variable";
         })
       : [];
+    const repeatStyleSafetyReason = entry.repeatStyleBinding
+      && !entry.repeatStyleBinding.stableKeyEvidence
+      ? createReadOnlyReason(
+          "AMBIGUOUS_SOURCE",
+          "当前重复列表只有实例序号和数量，没有可核对的稳定数据 Key，已停止实例样式写入。",
+        )
+      : null;
+    if (repeatStyleSafetyReason) {
+      editableProperties = editableProperties.filter((property) => (
+        ["textContent", "href", "target"].includes(property)
+      ));
+    }
     const sourceId = `${relativePath}:${opening.loc.start.line}:${opening.loc.start.column + 1}`;
     const authoredPropertyOwners = Object.fromEntries(Object.entries(details.properties)
           .filter(([property]) => ["textContent", "href", "target"].includes(property) || Boolean(staticClassName))
@@ -1840,7 +1933,7 @@ function liveModelFromAnalysis(source, analysis, {
             ? hrefReadOnlyReason
             : property === "target"
               ? details.targetReadOnlyReason
-            : null,
+              : repeatStyleSafetyReason,
       })]));
     const propertyBoundaryDecisions = Object.fromEntries(Object.keys(details.properties).map((property) => {
       const reason = propertyReadOnlyReasons[property] || null;
@@ -1983,6 +2076,13 @@ export function instrumentLiveSource(source, {
     const { opening, tag, id } = entry;
     const insertionPoint = opening.end - (opening.selfClosing ? 2 : 1);
     editor.appendLeft(insertionPoint, ` data-vcc-source-id="${id}"`);
+    const stableKeyExpression = entry.repeatStyleBinding?.stableKeyEvidence?.expressionSource;
+    if (stableKeyExpression) {
+      editor.appendLeft(
+        insertionPoint,
+        ` data-vcc-repeat-key={String(${stableKeyExpression})}`,
+      );
+    }
     if (injectBridge && tag === "body" && !bridgeInjected) {
       editor.appendLeft(opening.end, '<script src="/__vcc/bridge.js" defer></script>');
       bridgeInjected = true;
@@ -2294,6 +2394,11 @@ function repeatStyleCandidate(element, runtimeInstancePath) {
   const candidate = binding.candidates?.find(
     (entry) => entry.candidateIndex === repeatInstance.instanceIndex,
   );
+  if (
+    !binding.stableKeyEvidence
+    || !repeatInstance.stableKey
+    || candidate?.stableKey !== repeatInstance.stableKey
+  ) return null;
   return candidate?.collectionName ? { binding, candidate } : null;
 }
 
@@ -2308,7 +2413,18 @@ function updateRepeatedInstanceStyle(source, element, {
   breakpoint,
   runtimeInstancePath,
 }) {
+  const repeatBinding = element.repeatStyleBinding || element.textDataBinding;
+  if (repeatBinding?.repeatRootElementId && !repeatBinding.stableKeyEvidence) {
+    const error = new Error("当前重复列表没有可核对的稳定数据 Key，已停止实例样式写入。");
+    error.code = "BOUNDARY_SAFETY_BLOCKED";
+    throw error;
+  }
   const repeatTarget = repeatStyleCandidate(element, runtimeInstancePath);
+  if (repeatBinding?.repeatRootElementId && !repeatTarget) {
+    const error = new Error("运行时稳定 Key 与静态数据候选项不一致，已停止实例样式写入。");
+    error.code = "BOUNDARY_SAFETY_BLOCKED";
+    throw error;
+  }
   if (!repeatTarget) return null;
   const { binding, candidate } = repeatTarget;
   const definition = STYLE_DEFINITIONS[property];
@@ -2409,6 +2525,7 @@ function updateRepeatedInstanceStyle(source, element, {
       candidateIndex: candidate.candidateIndex,
       collectionName: candidate.collectionName,
       itemIndex: candidate.itemIndex,
+      stableKey: candidate.stableKey,
     },
   };
 }
@@ -3029,6 +3146,7 @@ export function renderPreviewDocument(source, {
             ? document.querySelector('[data-vcc-id="' + CSS.escape(id) + '"]')
             : null,
         });
+        window.__VCC_GEOMETRY_DEBUG__ = () => geometry.debugSnapshot();
 
         function markSelection(id) {
           clearAttribute("data-vcc-selected");

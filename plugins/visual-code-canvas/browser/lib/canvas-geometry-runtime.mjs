@@ -12,6 +12,20 @@ export function geometryGapPairs(rects, vertical) {
   return pairs;
 }
 
+export function geometryRectDelta(actual, expected) {
+  if (!actual || !expected) return Number.POSITIVE_INFINITY;
+  return Math.max(...["left", "top", "right", "bottom", "width", "height"].map((property) => (
+    Math.abs(Number(actual[property]) - Number(expected[property]))
+  )));
+}
+
+export function geometryModifierState(event = {}) {
+  return {
+    measurePressed: Boolean(event.altKey),
+    nestedMeasurePressed: Boolean(event.altKey && (event.metaKey || event.ctrlKey)),
+  };
+}
+
 function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }) {
   const root = document.createElement("div");
   root.dataset.vccGeometryRoot = "true";
@@ -23,7 +37,6 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
     pointerEvents: "none",
     overflow: "hidden",
   });
-  document.documentElement.append(root);
 
   const propertyLayers = [];
   const measurementLayers = [];
@@ -36,6 +49,8 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   let measurePressed = false;
   let nestedMeasurePressed = false;
   let frameRequest = null;
+  let mutationObserver = null;
+  let resizeObserver = null;
 
   function layer(kind, measurement = false, persistent = false) {
     const node = document.createElement("div");
@@ -312,6 +327,34 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
     schedule();
   }
 
+  function snapshotRect(node) {
+    if (!node?.isConnected || node.style.display === "none") return null;
+    const rect = node.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+      text: node.textContent || "",
+      kind: node.dataset.vccGeometry || null,
+    };
+  }
+
+  function debugSnapshot() {
+    return {
+      selected: selectedElement?.isConnected ? snapshotRect(selectedElement) : null,
+      selectedBox: snapshotRect(selectedBox),
+      dimensionBadge: snapshotRect(dimensionBadge),
+      focusedProperty,
+      measurePressed,
+      nestedMeasurePressed,
+      propertyLayers: propertyLayers.map(snapshotRect).filter(Boolean),
+      measurementLayers: measurementLayers.map(snapshotRect).filter(Boolean),
+    };
+  }
+
   addEventListener("scroll", schedule, true);
   addEventListener("resize", schedule);
   document.addEventListener("pointermove", (event) => {
@@ -320,14 +363,12 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   }, true);
   document.addEventListener("keydown", (event) => {
     if (!["Alt", "Meta", "Control"].includes(event.key) || !event.altKey) return;
-    measurePressed = Boolean(event.altKey);
-    nestedMeasurePressed = Boolean(event.metaKey || event.ctrlKey);
+    ({ measurePressed, nestedMeasurePressed } = geometryModifierState(event));
     if (lastPointer) showMeasurement(measurementTarget(lastPointer.target));
   }, true);
   document.addEventListener("keyup", (event) => {
     if (event.key !== "Alt" && event.key !== "Meta" && event.key !== "Control") return;
-    measurePressed = Boolean(event.altKey);
-    nestedMeasurePressed = Boolean(event.altKey && (event.metaKey || event.ctrlKey));
+    ({ measurePressed, nestedMeasurePressed } = geometryModifierState(event));
     if (!measurePressed) clear(measurementLayers);
   }, true);
   addEventListener("blur", () => {
@@ -335,17 +376,37 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
     nestedMeasurePressed = false;
     clear(measurementLayers);
   });
-  new MutationObserver((mutations) => {
-    if (mutations.some((mutation) => mutation.type === "childList" && !root.contains(mutation.target))) schedule();
-  }).observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
-  if (globalThis.ResizeObserver) new ResizeObserver(schedule).observe(document.documentElement);
+  document.fonts?.addEventListener?.("loadingdone", schedule);
+  document.fonts?.ready?.then(schedule).catch(() => {});
 
-  return { setSelection, setProperty, refresh: schedule };
+  function startGeometryObservers() {
+    const observationRoot = document.documentElement || document.body;
+    if (!observationRoot) return false;
+    if (!root.isConnected) observationRoot.append(root);
+    if (!mutationObserver) {
+      mutationObserver = new MutationObserver((mutations) => {
+        if (mutations.some((mutation) => mutation.type === "childList" && !root.contains(mutation.target))) schedule();
+      });
+      mutationObserver.observe(observationRoot, {
+        childList: true,
+        subtree: true,
+      });
+    }
+    if (globalThis.ResizeObserver && !resizeObserver) {
+      resizeObserver = new ResizeObserver(schedule);
+      resizeObserver.observe(observationRoot);
+    }
+    schedule();
+    return true;
+  }
+
+  if (!startGeometryObservers()) {
+    addEventListener("DOMContentLoaded", startGeometryObservers, { once: true });
+  }
+
+  return { setSelection, setProperty, refresh: schedule, debugSnapshot };
 }
 
 export function canvasGeometryRuntimeSource() {
-  return `const geometryGapPairs = ${geometryGapPairs.toString()};\nconst createVccCanvasGeometry = ${createVccCanvasGeometry.toString()};`;
+  return `const geometryGapPairs = ${geometryGapPairs.toString()};\nconst geometryRectDelta = ${geometryRectDelta.toString()};\nconst geometryModifierState = ${geometryModifierState.toString()};\nconst createVccCanvasGeometry = ${createVccCanvasGeometry.toString()};`;
 }

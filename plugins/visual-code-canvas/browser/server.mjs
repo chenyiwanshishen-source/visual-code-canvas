@@ -142,6 +142,7 @@ function verifiedBoundaryDecision(mappedElement, update) {
       || !Number.isInteger(repeatInstance.instanceIndex)
       || repeatInstance.instanceIndex < 0
       || repeatInstance.instanceCount !== target.repeat.candidateCount
+      || (target.repeat.stableKeyRequired && !repeatInstance.stableKey)
     ) {
       throw boundaryError(createBoundaryDecision({
         reason: createReadOnlyReason(
@@ -160,6 +161,7 @@ function verifiedBoundaryDecision(mappedElement, update) {
       || repeatBinding?.validatesRuntimeValue === true;
     if (
       !staticCandidate
+      || (target.repeat.stableKeyRequired && staticCandidate.stableKey !== repeatInstance.stableKey)
       || (verifyRuntimeValue && (
         !normalizedRuntimeValue(update.runtimeValue)
         || normalizedRuntimeValue(update.runtimeValue) !== normalizedRuntimeValue(staticCandidate.value)
@@ -176,6 +178,7 @@ function verifiedBoundaryDecision(mappedElement, update) {
       repeatRootElementId: target.repeat.repeatRootElementId,
       instanceIndex: repeatInstance.instanceIndex,
       instanceCount: repeatInstance.instanceCount,
+      stableKey: repeatInstance.stableKey,
     };
   }
   const breakpoint = update.breakpoint || "base";

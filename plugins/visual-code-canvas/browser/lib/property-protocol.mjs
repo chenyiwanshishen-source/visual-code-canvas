@@ -98,6 +98,8 @@ export const WriteTargetSchema = z.object({
     strategy: z.literal("runtime-instance-path"),
     repeatRootElementId: z.string().min(1),
     candidateCount: z.number().int().positive(),
+    stableKeyRequired: z.boolean(),
+    stableKeyProperty: z.string().min(1).nullable(),
   }).nullable().default(null),
 });
 
@@ -151,6 +153,7 @@ export const BoundaryEvidenceSchema = z.object({
       repeatRootElementId: z.string().min(1).optional(),
       instanceIndex: z.number().int().nonnegative().optional(),
       instanceCount: z.number().int().positive().optional(),
+      stableKey: z.string().min(1).optional(),
     })),
   propertyEvidence: boundaryEvidenceItemSchema(
     z.object({ property: z.string().min(1), definitionId: z.string().min(1) }),

@@ -34,6 +34,10 @@ export function runtimeInstancePathMatches(candidatePath, desiredPath) {
     && candidatePath.every((entry, index) => (
       entry?.elementId === desiredPath[index]?.elementId
       && entry?.instanceIndex === desiredPath[index]?.instanceIndex
+      && (
+        entry?.stableKey == null && desiredPath[index]?.stableKey == null
+        || entry?.stableKey != null && entry.stableKey === desiredPath[index]?.stableKey
+      )
     ));
 }
 
@@ -95,7 +99,23 @@ export function bridgeSource() {
     'html[data-vcc-space-pan="true"],html[data-vcc-space-pan="true"] *{cursor:grab!important}',
     'html[data-vcc-frame-panning="true"],html[data-vcc-frame-panning="true"] *{cursor:grabbing!important}',
   ].join("");
-  document.head.append(style);
+
+  function mountBridgeStyle() {
+    const target = document.head || document.documentElement;
+    if (!target) return false;
+    if (!style.isConnected) target.append(style);
+    return true;
+  }
+
+  function setDocumentDataset(name, value) {
+    const target = document.documentElement || document.body;
+    if (!target) return false;
+    if (value == null) delete target.dataset[name];
+    else target.dataset[name] = value;
+    return true;
+  }
+
+  if (!mountBridgeStyle()) addEventListener("DOMContentLoaded", mountBridgeStyle, { once: true });
 
   function post(type, payload = {}) {
     parent.postMessage({ type, frameId, ...payload }, "*");
@@ -150,8 +170,7 @@ export function bridgeSource() {
 
   function setSpacePan(pressed, notify = false) {
     spacePanPressed = Boolean(pressed);
-    if (spacePanPressed) document.documentElement.dataset.vccSpacePan = "true";
-    else delete document.documentElement.dataset.vccSpacePan;
+    setDocumentDataset("vccSpacePan", spacePanPressed ? "true" : null);
     if (notify) post("vcc:space-pan-state", { pressed: spacePanPressed });
   }
 
@@ -186,7 +205,7 @@ export function bridgeSource() {
       framePan.target.releasePointerCapture(framePan.pointerId);
     }
     framePan = null;
-    delete document.documentElement.dataset.vccFramePanning;
+    setDocumentDataset("vccFramePanning", null);
     post("vcc:canvas-pan-end");
   }
 
@@ -263,7 +282,7 @@ export function bridgeSource() {
 
   function sourceInstance(element) {
     const id = element?.dataset?.vccSourceId || null;
-    if (!id) return { id: null, runtimeId: null, instanceIndex: null, instanceCount: 0, runtimeValue: "" };
+    if (!id) return { id: null, runtimeId: null, instanceIndex: null, instanceCount: 0, runtimeValue: "", stableKey: null };
     const instances = sourceInstances(id);
     const instanceIndex = instances.indexOf(element);
     return {
@@ -273,6 +292,7 @@ export function bridgeSource() {
       instanceCount: instances.length,
       runtimeValue: runtimeText(element),
       runtimeProperties: runtimeProperties(element),
+      stableKey: element.getAttribute("data-vcc-repeat-key") || null,
     };
   }
 
@@ -310,6 +330,7 @@ export function bridgeSource() {
           instanceCount: instance.instanceCount,
           runtimeValue: instance.runtimeValue,
           runtimeProperties: instance.runtimeProperties,
+          stableKey: instance.stableKey,
         });
       }
       current = current.parentElement?.closest?.("[data-vcc-source-id]") || null;
@@ -397,12 +418,25 @@ export function bridgeSource() {
       return Number.isInteger(instanceIndex) ? instances[instanceIndex] || null : null;
     },
   });
+  window.__VCC_GEOMETRY_DEBUG__ = () => geometry.debugSnapshot();
+
+  let selectionMutationReady = document.readyState === "complete";
+  let pendingSelectionMutation = null;
 
   function markSelection(id, instanceIndex = null, selectedRuntime = null) {
-    clearAttribute("data-vcc-live-selected");
     selectedId = id;
     selectedInstanceIndex = Number.isInteger(instanceIndex) ? instanceIndex : null;
     selectedRuntimeId = selectedRuntime || null;
+    if (!selectionMutationReady) {
+      pendingSelectionMutation = {
+        id: selectedId,
+        instanceIndex: selectedInstanceIndex,
+        runtimeId: selectedRuntimeId,
+      };
+      geometry.setSelection(null);
+      return;
+    }
+    clearAttribute("data-vcc-live-selected");
     if (!id || interactionMode !== "edit") {
       geometry.setSelection(null);
       return;
@@ -419,6 +453,17 @@ export function bridgeSource() {
     targets.forEach((element) => { element.dataset.vccLiveSelected = "true"; });
     geometry.setSelection({ id, instanceIndex: selectedInstanceIndex, runtimeId: selectedRuntimeId });
   }
+
+  function enableSelectionMutation() {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      selectionMutationReady = true;
+      const pending = pendingSelectionMutation;
+      pendingSelectionMutation = null;
+      if (pending) markSelection(pending.id, pending.instanceIndex, pending.runtimeId);
+    }));
+  }
+
+  if (!selectionMutationReady) addEventListener("load", enableSelectionMutation, { once: true });
 
   document.addEventListener("keydown", (event) => {
     if (event.code !== "Space" || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
@@ -441,7 +486,7 @@ export function bridgeSource() {
       pendingCoordinates: null,
     };
     event.target.setPointerCapture?.(event.pointerId);
-    document.documentElement.dataset.vccFramePanning = "true";
+    setDocumentDataset("vccFramePanning", "true");
     post("vcc:canvas-pan-start", pointerCoordinates(event));
   }, { capture: true });
 
@@ -561,7 +606,7 @@ export function bridgeSource() {
     }
     if (event.data?.type === "vcc:set-interaction-mode") {
       interactionMode = event.data.mode === "interact" ? "interact" : "edit";
-      document.documentElement.dataset.vccInteractionMode = interactionMode;
+      setDocumentDataset("vccInteractionMode", interactionMode);
       clearAttribute("data-vcc-live-hover");
       hoverId = null;
       markSelection(selectedId, selectedInstanceIndex, selectedRuntimeId);
@@ -626,8 +671,10 @@ export function bridgeSource() {
   });
 
   const startFrameTreeObserver = () => {
+    const observationRoot = document.documentElement || document.body;
+    if (!observationRoot) return;
     const observer = new MutationObserver(scheduleFrameTree);
-    observer.observe(document.documentElement, {
+    observer.observe(observationRoot, {
       childList: true,
       subtree: true,
       attributes: true,
@@ -639,7 +686,9 @@ export function bridgeSource() {
     addEventListener("DOMContentLoaded", startFrameTreeObserver, { once: true });
   } else startFrameTreeObserver();
 
-  document.documentElement.dataset.vccInteractionMode = interactionMode;
+  if (!setDocumentDataset("vccInteractionMode", interactionMode)) {
+    addEventListener("DOMContentLoaded", () => setDocumentDataset("vccInteractionMode", interactionMode), { once: true });
+  }
   post("vcc:frame-ready", { mapping: "source-id" });
   postNavigation("load");
 })();
@@ -788,6 +837,8 @@ function rebuildPublicModel(workspace) {
                   strategy: "runtime-instance-path",
                   repeatRootElementId: binding.repeatRootElementId,
                   candidateCount: binding.candidateCount,
+                  stableKeyRequired: property !== "textContent",
+                  stableKeyProperty: binding.stableKeyEvidence?.propertyName || null,
                 }
               : null;
           })(),

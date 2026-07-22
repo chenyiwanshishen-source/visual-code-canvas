@@ -68,8 +68,11 @@ try {
     || target.writeTargets?.textContent?.sourceAdapter !== "jsx-static-data"
     || target.writeTargets?.textContent?.repeat?.strategy !== "runtime-instance-path"
     || target.writeTargets?.fontSize?.repeat?.strategy !== "runtime-instance-path"
+    || target.writeTargets?.fontSize?.repeat?.stableKeyRequired !== true
+    || target.writeTargets?.fontSize?.repeat?.stableKeyProperty !== "name"
     || target.writeTargets?.textContent?.repeat?.repeatRootElementId !== target.textDataBinding?.repeatRootElementId
     || target.textDataBinding?.candidateCount !== 9
+    || target.repeatStyleBinding?.candidates?.[0]?.stableKey !== "Dashboard"
     || !target.textDataBinding?.repeatRootElementId
   ) {
     throw new Error(`TailAdmin Dashboard did not expose a stable static-data WriteTarget: ${JSON.stringify(target)}`);
@@ -218,6 +221,7 @@ try {
         instanceIndex: 0,
         instanceCount: 9,
         runtimeValue: "Forms",
+        stableKey: "Dashboard",
       }],
       value: 20,
       breakpoint: "base",
@@ -245,6 +249,7 @@ try {
         instanceIndex: 0,
         instanceCount: 9,
         runtimeValue: "Dashboard",
+        stableKey: "Dashboard",
       }],
       value: 20,
       breakpoint: "base",
@@ -304,6 +309,8 @@ try {
     !recentOrderName?.repeatStyleBinding
     || recentOrderName.repeatStyleBinding.repeatRootElementId !== recentOrderName.id
     || recentOrderName.repeatStyleBinding.candidateCount !== 5
+    || recentOrderName.repeatStyleBinding.stableKeyEvidence?.propertyName !== "id"
+    || recentOrderName.repeatStyleBinding.candidates[1]?.stableKey !== "2"
   ) {
     throw new Error("TailAdmin component repeat root did not expose the product-name instance style target.");
   }
@@ -323,6 +330,7 @@ try {
         instanceIndex: 1,
         instanceCount: 5,
         runtimeValue: "Apple Watch Ultra",
+        stableKey: "2",
       }],
       value: 18,
       breakpoint: "base",
@@ -448,6 +456,7 @@ try {
       "tailadmin-expression-free-template-classname",
       "tailadmin-repeated-instance-runtime-value",
       "tailadmin-repeat-root-instance-path",
+      "tailadmin-stable-data-key-evidence",
       "tailadmin-component-children-callsite-provenance",
       "tailadmin-component-callsite-instance-override",
       "tailadmin-component-forwarding-atomic-transaction",

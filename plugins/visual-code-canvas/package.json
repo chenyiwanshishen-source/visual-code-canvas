@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check ./browser/lib/canvas-geometry-runtime.mjs && node --check ./browser/lib/property-protocol.mjs && node --check ./browser/lib/source-model.mjs && node --check ./browser/lib/live-instrumentation.mjs && node --check ./browser/lib/project-runtime.mjs && node --check ./browser/lib/route-discovery.mjs && node --check ./browser/server.mjs && node --check ./browser/public/color-utils.js && node --check ./browser/public/app.js && node --check ./mcp/server.mjs && node --check ./mcp/lib/widget-resource.mjs && node --check ./scripts/report-coverage.mjs && node --check ./scripts/probe-boundary.mjs && node --check ./scripts/probe-browser.mjs && node --check ./scripts/probe-recovery.mjs && node --check ./scripts/probe-nextly-text.mjs && node --check ./scripts/probe-nextly-href.mjs && node --check ./scripts/probe-nextly-target.mjs && node --check ./scripts/probe-nextly-spacing.mjs && node --check ./scripts/probe-tailadmin-static-data.mjs && node --check ./scripts/probe-mcp.mjs",
+    "check": "node --check ./browser/lib/canvas-geometry-runtime.mjs && node --check ./browser/lib/property-protocol.mjs && node --check ./browser/lib/source-model.mjs && node --check ./browser/lib/live-instrumentation.mjs && node --check ./browser/lib/project-runtime.mjs && node --check ./browser/lib/route-discovery.mjs && node --check ./browser/server.mjs && node --check ./browser/public/color-utils.js && node --check ./browser/public/app.js && node --check ./mcp/server.mjs && node --check ./mcp/lib/widget-resource.mjs && node --check ./scripts/check-public-boundary.mjs && node --check ./scripts/report-coverage.mjs && node --check ./scripts/probe-boundary.mjs && node --check ./scripts/probe-browser.mjs && node --check ./scripts/probe-recovery.mjs && node --check ./scripts/probe-nextly-text.mjs && node --check ./scripts/probe-nextly-href.mjs && node --check ./scripts/probe-nextly-target.mjs && node --check ./scripts/probe-nextly-spacing.mjs && node --check ./scripts/probe-tailadmin-static-data.mjs && node --check ./scripts/probe-mcp.mjs",
     "dev:browser": "node ./browser/server.mjs --project-dir ../../ --port 41737",
     "probe:browser": "node ./scripts/probe-browser.mjs",
     "probe:recovery": "node ./scripts/probe-recovery.mjs",
@@ -15,8 +15,9 @@
     "probe:tailadmin-static-data": "node ./scripts/probe-tailadmin-static-data.mjs",
     "probe:mcp": "node ./scripts/probe-mcp.mjs",
     "probe:boundary": "node ./scripts/probe-boundary.mjs",
+    "check:public-boundary": "node ./scripts/check-public-boundary.mjs",
     "report:coverage": "node ./scripts/report-coverage.mjs",
-    "quality": "npm run check && npm run probe:boundary && npm run probe:mcp && npm run probe:browser && npm run probe:recovery && npm run probe:nextly-spacing && npm run probe:tailadmin-static-data && npm run report:coverage"
+    "quality": "npm run check && npm run check:public-boundary && npm run probe:boundary && npm run probe:mcp && npm run probe:browser && npm run probe:recovery && npm run probe:nextly-spacing && npm run probe:tailadmin-static-data && npm run report:coverage"
   },
   "dependencies": {
     "@babel/parser": "^7.29.7",

@@ -10,7 +10,7 @@ coverage/
 !.env.example
 *.log
 
-# Local Codex instructions and development progress.
+# LOCAL ONLY — Codex instructions and development progress; never publish.
 /AGENTS.md
 /README.local.md
 

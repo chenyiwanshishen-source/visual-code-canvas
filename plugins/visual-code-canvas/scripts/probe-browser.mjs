@@ -8,10 +8,15 @@ import {
 } from "../browser/server.mjs";
 import { buildDevCommand } from "../browser/lib/project-runtime.mjs";
 import { bridgeSource, runtimeInstancePathMatches } from "../browser/lib/live-instrumentation.mjs";
-import { geometryGapPairs } from "../browser/lib/canvas-geometry-runtime.mjs";
+import {
+  geometryGapPairs,
+  geometryModifierState,
+  geometryRectDelta,
+} from "../browser/lib/canvas-geometry-runtime.mjs";
 import { discoverNextAppPages } from "../browser/lib/route-discovery.mjs";
 import { normalizeCssColorToHex } from "../browser/public/color-utils.js";
 import {
+  instrumentLiveSource,
   parseLiveSourceModel,
   updateComponentCallsiteStyleSources,
   updateLiveStyleSource,
@@ -54,22 +59,41 @@ if (
 ) {
   throw new Error("The generated live Bridge must preserve CSS color normalization.");
 }
+if (
+  !generatedBridgeSource.includes("function startGeometryObservers()")
+  || !generatedBridgeSource.includes("document.documentElement || document.body")
+  || generatedBridgeSource.includes(".observe(document.documentElement")
+) {
+  throw new Error("The generated live Bridge must defer DOM observers until a document root exists.");
+}
 
 const selectedRuntimePath = [
-  { elementId: "row", instanceIndex: 1, instanceCount: 3, runtimeId: "desktop:17" },
-  { elementId: "label", instanceIndex: 1, instanceCount: 3, runtimeId: "desktop:18" },
+  { elementId: "row", instanceIndex: 1, instanceCount: 3, runtimeId: "desktop:17", stableKey: "row-2" },
+  { elementId: "label", instanceIndex: 1, instanceCount: 3, runtimeId: "desktop:18", stableKey: "row-2" },
 ];
 if (
   !runtimeInstancePathMatches([
-    { elementId: "row", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:4" },
-    { elementId: "label", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:5" },
+    { elementId: "row", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:4", stableKey: "row-2" },
+    { elementId: "label", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:5", stableKey: "row-2" },
   ], selectedRuntimePath)
   || runtimeInstancePathMatches([
-    { elementId: "row", instanceIndex: 2, instanceCount: 3, runtimeId: "mobile:7" },
-    { elementId: "label", instanceIndex: 2, instanceCount: 3, runtimeId: "mobile:8" },
+    { elementId: "row", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:7", stableKey: "row-3" },
+    { elementId: "label", instanceIndex: 1, instanceCount: 3, runtimeId: "mobile:8", stableKey: "row-3" },
   ], selectedRuntimePath)
 ) {
-  throw new Error("Cross-frame runtime-path matching must ignore frame-local runtime IDs and preserve instance indexes.");
+  throw new Error("Cross-frame runtime-path matching must ignore frame-local runtime IDs and preserve stable data keys.");
+}
+if (
+  geometryRectDelta(
+    { left: 10, top: 20, right: 110, bottom: 70, width: 100, height: 50 },
+    { left: 10.5, top: 19.5, right: 110.5, bottom: 70.5, width: 100, height: 51 },
+  ) > 1
+  || geometryModifierState({ altKey: true, metaKey: false, ctrlKey: false }).nestedMeasurePressed
+  || !geometryModifierState({ altKey: true, metaKey: true, ctrlKey: false }).nestedMeasurePressed
+  || !geometryModifierState({ altKey: true, metaKey: false, ctrlKey: true }).nestedMeasurePressed
+  || geometryModifierState({ altKey: false, metaKey: true, ctrlKey: true }).measurePressed
+) {
+  throw new Error("Canvas Geometry precision or macOS/Windows measurement modifier semantics regressed.");
 }
 const gridRects = [
   { left: 0, right: 40, top: 0, bottom: 30 },
@@ -348,23 +372,27 @@ if (
 }
 
 const staticListTextSource = `const primaryItems = [
-  { name: "Dashboard" },
-  { name: "Forms" },
+  { id: "dashboard", name: "Dashboard" },
+  { id: "forms", name: "Forms" },
 ];
-const secondaryItems = [{ name: "Charts" }];
+const secondaryItems = [{ id: "charts", name: "Charts" }];
 export function StaticListText() {
   const renderItems = (items) => (
-    <ul>{items.map((item) => <li className={\`menu-item-text p-4\`}>{item.name}</li>)}</ul>
+    <ul>{items.map((item) => <li key={item.id} className={\`menu-item-text p-4\`}>{item.name}</li>)}</ul>
   );
   return <>{renderItems(primaryItems)}{renderItems(secondaryItems)}</>;
 }`;
 const staticListTextModel = parseLiveSourceModel(staticListTextSource, { relativePath: "src/StaticListText.tsx" });
+const instrumentedStaticListText = instrumentLiveSource(staticListTextSource, { relativePath: "src/StaticListText.tsx" });
 const staticListTextElement = staticListTextModel.elements.find((element) => element.tag === "li");
 if (
   staticListTextElement?.locatorStatus !== "stable"
   || staticListTextElement.className !== "menu-item-text p-4"
   || staticListTextElement.textSourceKind !== "jsx-static-data"
   || staticListTextElement.textDataBinding?.candidateCount !== 3
+  || staticListTextElement.repeatStyleBinding?.stableKeyEvidence?.propertyName !== "id"
+  || staticListTextElement.repeatStyleBinding.candidates[0]?.stableKey !== "dashboard"
+  || !instrumentedStaticListText.source.includes("data-vcc-repeat-key={String(item.id)}")
   || staticListTextElement.propertyOwners?.textContent?.tokenSource !== "jsx-static-data"
   || !staticListTextElement.editableProperties.includes("textContent")
   || !staticListTextElement.editableProperties.includes("paddingTop")
@@ -385,7 +413,7 @@ const staticListTextUpdate = updateLiveStyleSource(staticListTextSource, {
   relativePath: "src/StaticListText.tsx",
 });
 if (
-  !staticListTextUpdate.source.includes('{ name: "Overview" }')
+  !staticListTextUpdate.source.includes('name: "Overview"')
   || staticListTextUpdate.beforeToken !== "Dashboard"
   || staticListTextUpdate.afterToken !== "Overview"
 ) {
@@ -402,7 +430,7 @@ try {
 } catch (error) {
   missingRuntimeTextError = error;
 }
-const duplicateListTextSource = staticListTextSource.replace('{ name: "Charts" }', '{ name: "Dashboard" }');
+const duplicateListTextSource = staticListTextSource.replace('name: "Charts"', 'name: "Dashboard"');
 const duplicateListTextModel = parseLiveSourceModel(duplicateListTextSource, { relativePath: "src/StaticListText.tsx" });
 const duplicateListTextElement = duplicateListTextModel.elements.find((element) => element.tag === "li");
 const duplicateListTextUpdate = updateLiveStyleSource(duplicateListTextSource, {
@@ -439,17 +467,17 @@ try {
 if (
   missingRuntimeTextError?.code !== "BOUNDARY_UNSUPPORTED"
   || staleRuntimePathError?.code !== "BOUNDARY_UNSUPPORTED"
-  || !duplicateListTextUpdate.source.includes('{ name: "Secondary Overview" }')
+  || !duplicateListTextUpdate.source.includes('name: "Secondary Overview"')
   || duplicateListTextUpdate.repeatTarget?.candidateIndex !== 2
 ) {
   throw new Error("Static list text must use the repeat-root instance path, support duplicate values, and reject stale instance paths.");
 }
 
 for (const [label, repeatMarkup] of [
-  ["component", "<Row><p>{item.name}</p><button className=\"px-2\">Open</button></Row>"],
-  ["fragment", "<><p>{item.name}</p><button className=\"px-2\">Open</button></>"],
+  ["component", "<Row key={item.id}><p>{item.name}</p><button className=\"px-2\">Open</button></Row>"],
+  ["fragment", "<React.Fragment key={item.id}><p>{item.name}</p><button className=\"px-2\">Open</button></React.Fragment>"],
 ]) {
-  const source = `const items = [{ name: "One" }, { name: "Two" }];
+  const source = `const items = [{ id: "one", name: "One" }, { id: "two", name: "Two" }];
 export function RepeatProbe() {
   return <section>{items.map((item) => (${repeatMarkup}))}</section>;
 }`;
@@ -458,6 +486,8 @@ export function RepeatProbe() {
   if (
     button?.repeatStyleBinding?.candidateCount !== 2
     || button.repeatStyleBinding.repeatRootElementId !== button.id
+    || button.repeatStyleBinding.stableKeyEvidence?.protocol !== "StableRepeatKeyEvidence/v1"
+    || button.repeatStyleBinding.candidates[1]?.stableKey !== "two"
   ) {
     throw new Error(`${label} repeat roots did not propagate a current-instance style identity to descendants.`);
   }
@@ -469,6 +499,7 @@ export function RepeatProbe() {
       instanceIndex: 1,
       instanceCount: 2,
       runtimeValue: "Open",
+      stableKey: "two",
     }],
     value: 20,
     relativePath: `src/Repeat-${label}.tsx`,
@@ -484,6 +515,20 @@ export function RepeatProbe() {
   ) {
     throw new Error(`${label} repeat-root styles did not create a parseable current-data-item override.`);
   }
+}
+
+const unkeyedRepeatSource = `const items = [{ name: "One" }, { name: "Two" }];
+export function UnkeyedRepeatProbe() {
+  return <section>{items.map((item) => <div><p>{item.name}</p><button className="px-2">Open</button></div>)}</section>;
+}`;
+const unkeyedRepeatModel = parseLiveSourceModel(unkeyedRepeatSource, { relativePath: "src/UnkeyedRepeat.tsx" });
+const unkeyedRepeatButton = unkeyedRepeatModel.elements.find((element) => element.tag === "button");
+if (
+  unkeyedRepeatButton?.repeatStyleBinding?.stableKeyEvidence !== null
+  || unkeyedRepeatButton?.editableProperties.includes("fontSize")
+  || unkeyedRepeatButton?.propertyBoundaryDecisions?.fontSize?.result !== "SAFETY_BLOCKED"
+) {
+  throw new Error("Unkeyed repeated descendants must remain SAFETY_BLOCKED for instance style writes.");
 }
 
 const hrefBoundarySource = `export function HrefBoundaries({ path }) {
@@ -1054,6 +1099,8 @@ try {
     || !previewHtml.includes("showGap")
     || !previewHtml.includes("showRadius")
     || !previewHtml.includes("vcc:set-geometry-property")
+    || !previewHtml.includes("__VCC_GEOMETRY_DEBUG__")
+    || !previewHtml.includes('document.fonts?.addEventListener?.("loadingdone", schedule)')
     || !previewHtml.includes('interactionMode !== "edit"')
   ) {
     throw new Error("Responsive preview frame did not include selection instrumentation.");
@@ -1413,6 +1460,11 @@ server.listen(port, "127.0.0.1");
     || !liveBridgeSource.includes("showGap")
     || !liveBridgeSource.includes("showRadius")
     || !liveBridgeSource.includes("vcc:set-geometry-property")
+    || !liveBridgeSource.includes("__VCC_GEOMETRY_DEBUG__")
+    || !liveBridgeSource.includes('document.fonts?.addEventListener?.("loadingdone", schedule)')
+    || !liveBridgeSource.includes('let selectionMutationReady = document.readyState === "complete"')
+    || !liveBridgeSource.includes('pendingSelectionMutation = {')
+    || !liveBridgeSource.includes('addEventListener("load", enableSelectionMutation, { once: true })')
     || !liveBridgeSource.includes('interactionMode !== "edit"')
   ) {
     throw new Error("Live iframe wheel or Space-drag handling is incomplete.");
