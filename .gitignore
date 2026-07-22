@@ -10,6 +10,10 @@ coverage/
 !.env.example
 *.log
 
+# Local Codex instructions and development progress.
+/AGENTS.md
+/README.local.md
+
 # External regression projects are tracked as pinned Git submodules.
 test-projects/*/node_modules/
 test-projects/*/.next/
