@@ -167,6 +167,14 @@ if (
 ) {
   throw new Error("M3-A4.9 must preserve AuthorNodeIdentity v2 and keep distinct authored JSX nodes unambiguous.");
 }
+for (const [name, project] of Object.entries({ fixture: report.fixture, nextly: report.nextly, tailadmin: report.tailadmin })) {
+  for (const property of ["fontWeight", "lineHeight", "letterSpacing"]) {
+    const coverage = project.coverage.properties[property];
+    if (coverage?.maturity !== "live" || coverage.writableElementCount < 1) {
+      throw new Error(`${name} did not expose writable ${property} coverage for M3-A5.1.`);
+    }
+  }
+}
 for (const [name, project] of Object.entries({ nextly, tailadmin })) {
   const resultTotal = Object.values(project.coverage.boundary?.elementResults || {})
     .reduce((sum, count) => sum + count, 0);

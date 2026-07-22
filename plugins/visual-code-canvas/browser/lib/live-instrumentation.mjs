@@ -89,6 +89,7 @@ export function bridgeSource() {
   let frameTreeTimer = null;
   let frameTreeSignature = "";
   let navigationSignature = "";
+  const previewSettlements = new Map();
 
   const style = document.createElement("style");
   style.dataset.vccBridge = "true";
@@ -275,6 +276,9 @@ export function bridgeSource() {
       columnGap: pixel(computed.columnGap),
       backgroundColor: normalizeCssColorToHex(computed.backgroundColor),
       fontSize: pixel(computed.fontSize),
+      fontWeight: computed.fontWeight,
+      lineHeight: pixel(computed.lineHeight),
+      letterSpacing: computed.letterSpacing === "normal" ? 0 : pixel(computed.letterSpacing),
       color: normalizeCssColorToHex(computed.color),
       alignItems: enumValue(computed.alignItems),
       justifyContent: enumValue(computed.justifyContent),
@@ -316,6 +320,66 @@ export function bridgeSource() {
     return instanceIndex == null || instanceCount !== instances.length
       ? []
       : [instances[instanceIndex]].filter(Boolean);
+  }
+
+  function previewSettlementKey(message) {
+    return String(message.elementId || "") + "\u0000" + String(message.property || "");
+  }
+
+  function settleStylePreview(message) {
+    const property = String(message.property || "");
+    const expectedToken = String(message.expectedToken || "");
+    const settlementId = String(message.settlementId || "");
+    if (!message.elementId || !property || !expectedToken || !settlementId) return;
+    const key = previewSettlementKey(message);
+    const startedAt = performance.now();
+    let confirmedFrames = 0;
+    previewSettlements.set(key, settlementId);
+
+    const check = () => {
+      if (previewSettlements.get(key) !== settlementId) return;
+      const targets = messageTargets(message);
+      const tokenApplied = targets.length > 0
+        && targets.every((element) => element.classList.contains(expectedToken));
+      const runtimeApplied = tokenApplied && targets.every((element) => {
+        const previewValue = element.style[property];
+        element.style[property] = "";
+        const actualValue = runtimeProperties(element)[property];
+        element.style[property] = previewValue;
+        if (message.expectedValue == null || actualValue == null) return true;
+        const actualNumber = Number(actualValue);
+        const expectedNumber = Number(message.expectedValue);
+        if (Number.isFinite(actualNumber) && Number.isFinite(expectedNumber)) {
+          return Math.abs(actualNumber - expectedNumber) < 0.05;
+        }
+        return String(actualValue).toLowerCase() === String(message.expectedValue).toLowerCase();
+      });
+      confirmedFrames = runtimeApplied ? confirmedFrames + 1 : 0;
+      if (confirmedFrames >= 2) {
+        for (const element of targets) element.style[property] = "";
+        previewSettlements.delete(key);
+        geometry.refresh();
+        post("vcc:style-preview-settled", {
+          settlementId,
+          elementId: message.elementId,
+          property,
+          expectedToken,
+        });
+        return;
+      }
+      if (performance.now() - startedAt >= 8_000) {
+        previewSettlements.delete(key);
+        post("vcc:style-preview-timeout", {
+          settlementId,
+          elementId: message.elementId,
+          property,
+          expectedToken,
+        });
+        return;
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
   }
 
   function runtimeInstancePath(element) {
@@ -662,12 +726,17 @@ export function bridgeSource() {
     if (event.data?.type === "vcc:preview-style") {
       const id = event.data.elementId || null;
       const property = String(event.data.property || "");
-      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontSize", "color", "alignItems", "justifyContent"]);
+      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems", "justifyContent"]);
       if (!id || !allowed.has(property)) return;
+      previewSettlements.delete(previewSettlementKey(event.data));
       messageTargets(event.data).forEach((element) => {
         element.style[property] = String(event.data.value ?? "");
       });
       geometry.refresh();
+      return;
+    }
+    if (event.data?.type === "vcc:commit-style-preview") {
+      settleStylePreview(event.data);
     }
   });
 

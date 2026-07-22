@@ -1,7 +1,7 @@
 {
   "schema": "BoundaryCoverageReport/v1",
   "protocol": "PropertyProtocol/v4",
-  "generatedAt": "2026-07-22T08:30:28.524Z",
+  "generatedAt": "2026-07-22T09:22:41.689Z",
   "generationCommand": "npm run report:coverage",
   "denominators": {
     "elementCount": "每个解析到的项目拥有 JSX intrinsic element 计一次。",
@@ -20,8 +20,8 @@
       "totals": {
         "fileCount": 1,
         "elementCount": 10,
-        "readablePropertyCount": 153,
-        "writablePropertyCount": 150,
+        "readablePropertyCount": 183,
+        "writablePropertyCount": 180,
         "readOnlyPropertyCount": 3,
         "editableElementCount": 10,
         "readOnlyElementCount": 0,
@@ -161,6 +161,27 @@
           "writableElementCount": 10,
           "readOnlyElementCount": 0
         },
+        "fontWeight": {
+          "definitionId": "typography.font-weight",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
+        "lineHeight": {
+          "definitionId": "typography.line-height",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
+        "letterSpacing": {
+          "definitionId": "typography.letter-spacing",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
         "color": {
           "definitionId": "typography.color",
           "maturity": "live",
@@ -230,7 +251,7 @@
         },
         "propertyResults": {
           "UNSUPPORTED": 3,
-          "DIRECT": 150
+          "DIRECT": 180
         },
         "familyCounts": {
           "element-semantics": {
@@ -469,6 +490,42 @@
             "count": 4
           },
           {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
             "property": "gap",
             "elementFamily": "container",
             "representation": "static-class",
@@ -494,6 +551,78 @@
             "editContext": "base",
             "status": "supported",
             "count": 2
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
           },
           {
             "property": "marginBottom",
@@ -939,6 +1068,9 @@
         "columnGap",
         "backgroundColor",
         "fontSize",
+        "fontWeight",
+        "lineHeight",
+        "letterSpacing",
         "color",
         "alignItems",
         "justifyContent"
@@ -963,9 +1095,9 @@
       "totals": {
         "fileCount": 22,
         "elementCount": 235,
-        "readablePropertyCount": 3085,
-        "writablePropertyCount": 2909,
-        "readOnlyPropertyCount": 176,
+        "readablePropertyCount": 3667,
+        "writablePropertyCount": 3479,
+        "readOnlyPropertyCount": 188,
         "editableElementCount": 228,
         "readOnlyElementCount": 7,
         "ambiguousElementCount": 0
@@ -1104,6 +1236,27 @@
           "writableElementCount": 228,
           "readOnlyElementCount": 0
         },
+        "fontWeight": {
+          "definitionId": "typography.font-weight",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
+        "lineHeight": {
+          "definitionId": "typography.line-height",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
+        "letterSpacing": {
+          "definitionId": "typography.letter-spacing",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
         "color": {
           "definitionId": "typography.color",
           "maturity": "live",
@@ -1162,8 +1315,8 @@
         }
       },
       "readOnlyReasons": {
-        "UNSUPPORTED_ADAPTER": 140,
-        "DYNAMIC_EXPRESSION": 39
+        "UNSUPPORTED_ADAPTER": 149,
+        "DYNAMIC_EXPRESSION": 42
       },
       "boundary": {
         "protocol": "DeterministicBoundaryDecision/v1",
@@ -1174,8 +1327,8 @@
           "UNSUPPORTED": 7
         },
         "propertyResults": {
-          "UNSUPPORTED": 176,
-          "DIRECT": 2909
+          "UNSUPPORTED": 188,
+          "DIRECT": 3479
         },
         "familyCounts": {
           "element-semantics": {
@@ -1207,10 +1360,10 @@
             "SAFETY_BLOCKED": 0
           },
           "style-representation": {
-            "gapCount": 36,
+            "gapCount": 39,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 36,
+            "UNSUPPORTED": 39,
             "SAFETY_BLOCKED": 0
           },
           "cascade-context": {
@@ -1221,10 +1374,10 @@
             "SAFETY_BLOCKED": 0
           },
           "property-creation-conflict": {
-            "gapCount": 140,
+            "gapCount": 149,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 140,
+            "UNSUPPORTED": 149,
             "SAFETY_BLOCKED": 0
           },
           "special-element-resource": {
@@ -1835,6 +1988,114 @@
             "count": 1
           },
           {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 21
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 73
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 48
+          },
+          {
             "property": "gap",
             "elementFamily": "container",
             "representation": "static-class",
@@ -1923,6 +2184,240 @@
             "editContext": "base",
             "status": "unsupported",
             "count": 1
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 21
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 73
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 48
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 21
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 73
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base+lg+xl",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base+lg",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 45
           },
           {
             "property": "marginBottom",
@@ -3187,6 +3682,9 @@
         "columnGap",
         "backgroundColor",
         "fontSize",
+        "fontWeight",
+        "lineHeight",
+        "letterSpacing",
         "color",
         "alignItems",
         "justifyContent"
@@ -3211,9 +3709,9 @@
       "totals": {
         "fileCount": 101,
         "elementCount": 951,
-        "readablePropertyCount": 12503,
-        "writablePropertyCount": 11660,
-        "readOnlyPropertyCount": 843,
+        "readablePropertyCount": 15009,
+        "writablePropertyCount": 14018,
+        "readOnlyPropertyCount": 991,
         "editableElementCount": 896,
         "readOnlyElementCount": 55,
         "ambiguousElementCount": 0
@@ -3257,9 +3755,9 @@
         "paddingY": {
           "definitionId": "spacing.padding-y",
           "maturity": "fixture",
-          "readableElementCount": 39,
+          "readableElementCount": 40,
           "writableElementCount": 0,
-          "readOnlyElementCount": 39
+          "readOnlyElementCount": 40
         },
         "paddingTop": {
           "definitionId": "spacing.padding-top",
@@ -3352,6 +3850,27 @@
           "writableElementCount": 891,
           "readOnlyElementCount": 5
         },
+        "fontWeight": {
+          "definitionId": "typography.font-weight",
+          "maturity": "live",
+          "readableElementCount": 837,
+          "writableElementCount": 788,
+          "readOnlyElementCount": 49
+        },
+        "lineHeight": {
+          "definitionId": "typography.line-height",
+          "maturity": "live",
+          "readableElementCount": 834,
+          "writableElementCount": 785,
+          "readOnlyElementCount": 49
+        },
+        "letterSpacing": {
+          "definitionId": "typography.letter-spacing",
+          "maturity": "live",
+          "readableElementCount": 834,
+          "writableElementCount": 785,
+          "readOnlyElementCount": 49
+        },
         "color": {
           "definitionId": "typography.color",
           "maturity": "live",
@@ -3410,8 +3929,8 @@
         }
       },
       "readOnlyReasons": {
-        "UNSUPPORTED_ADAPTER": 729,
-        "DYNAMIC_EXPRESSION": 125
+        "UNSUPPORTED_ADAPTER": 799,
+        "DYNAMIC_EXPRESSION": 203
       },
       "boundary": {
         "protocol": "DeterministicBoundaryDecision/v1",
@@ -3422,8 +3941,8 @@
           "UNSUPPORTED": 55
         },
         "propertyResults": {
-          "UNSUPPORTED": 843,
-          "DIRECT": 11660
+          "UNSUPPORTED": 991,
+          "DIRECT": 14018
         },
         "familyCounts": {
           "element-semantics": {
@@ -3455,10 +3974,10 @@
             "SAFETY_BLOCKED": 0
           },
           "style-representation": {
-            "gapCount": 114,
+            "gapCount": 192,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 114,
+            "UNSUPPORTED": 192,
             "SAFETY_BLOCKED": 0
           },
           "cascade-context": {
@@ -3469,10 +3988,10 @@
             "SAFETY_BLOCKED": 0
           },
           "property-creation-conflict": {
-            "gapCount": 729,
+            "gapCount": 799,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 729,
+            "UNSUPPORTED": 799,
             "SAFETY_BLOCKED": 0
           },
           "special-element-resource": {
@@ -4482,6 +5001,132 @@
             "count": 4
           },
           {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 19
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 116
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 332
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "form-control",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 8
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 43
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "svg",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "fontWeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
+          },
+          {
             "property": "gap",
             "elementFamily": "container",
             "representation": "static-class",
@@ -4642,6 +5287,258 @@
             "editContext": "base",
             "status": "unsupported",
             "count": 3
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 19
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 116
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 330
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "form-control",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 8
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 42
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "svg",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "letterSpacing",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 19
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 116
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 330
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "form-control",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 8
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "form-control",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 42
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "svg",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "svg",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "svg",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "lineHeight",
+            "elementFamily": "text",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
           },
           {
             "property": "marginBottom",
@@ -6000,7 +6897,7 @@
             "instancePattern": "single-source-instance",
             "editContext": "base",
             "status": "unsupported",
-            "count": 18
+            "count": 19
           },
           {
             "property": "paddingY",
@@ -6257,6 +7154,9 @@
         "columnGap",
         "backgroundColor",
         "fontSize",
+        "fontWeight",
+        "lineHeight",
+        "letterSpacing",
         "color",
         "alignItems",
         "justifyContent"

@@ -541,8 +541,27 @@ function propertiesForElement(node, classes, {
     const parsed = splitResponsiveToken(fullToken);
     return /^text-\[(?:currentColor|inherit|initial|unset)\]$/i.test(parsed.token);
   }) || null;
+  const unsupportedTypographyTokens = Object.fromEntries([
+    ["fontWeight", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^font-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.fontWeight.tokenPattern.test(parsed.token);
+    })],
+    ["lineHeight", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^leading-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.lineHeight.tokenPattern.test(parsed.token);
+    })],
+    ["letterSpacing", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^-?tracking-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.letterSpacing.tokenPattern.test(parsed.token);
+    })],
+  ].filter(([, token]) => token));
   if (textAnalysis.property && !properties.color) {
     properties.color = emptyStyleProperty(STYLE_DEFINITIONS.color);
+  }
+  if (textAnalysis.property) {
+    properties.fontWeight ||= emptyStyleProperty(STYLE_DEFINITIONS.fontWeight);
+    properties.lineHeight ||= emptyStyleProperty(STYLE_DEFINITIONS.lineHeight);
+    properties.letterSpacing ||= emptyStyleProperty(STYLE_DEFINITIONS.letterSpacing);
   }
   if (layout === "flex") {
     properties.alignItems ||= emptyStyleProperty(STYLE_DEFINITIONS.alignItems);
@@ -556,6 +575,19 @@ function propertiesForElement(node, classes, {
   if (editableText && !properties.fontSize) {
     properties.fontSize = emptyStyleProperty(STYLE_DEFINITIONS.fontSize);
   }
+  const styleReadOnlyReasons = Object.fromEntries(Object.entries(unsupportedTypographyTokens).map(([property, token]) => [
+    property,
+    createReadOnlyReason(
+      "UNSUPPORTED_ADAPTER",
+      `${STYLE_DEFINITIONS[property].label}来自 ${token}；当前单位或值语义尚未进入确定性转换器。`,
+    ),
+  ]));
+  if (unresolvedColorToken) {
+    styleReadOnlyReasons.color = createReadOnlyReason(
+      "UNSUPPORTED_ADAPTER",
+      `文字颜色来自 ${unresolvedColorToken}；当前值依赖级联语义，暂不创建覆盖。`,
+    );
+  }
   return {
     editableText,
     editableHref: hrefAnalysis.editableHref,
@@ -564,12 +596,7 @@ function propertiesForElement(node, classes, {
     textReadOnlyReason: textAnalysis.readOnlyReason,
     hrefReadOnlyReason: hrefAnalysis.readOnlyReason,
     targetReadOnlyReason: targetAnalysis.readOnlyReason,
-    colorReadOnlyReason: unresolvedColorToken
-      ? createReadOnlyReason(
-          "UNSUPPORTED_ADAPTER",
-          `文字颜色来自 ${unresolvedColorToken}；当前值依赖级联语义，暂不创建覆盖。`,
-        )
-      : null,
+    styleReadOnlyReasons,
     layout,
     properties,
   };
@@ -1879,7 +1906,7 @@ function liveModelFromAnalysis(source, analysis, {
           if (property === "textContent") return Boolean(details.editableText);
           if (property === "href") return Boolean(details.editableHref && entry.hrefLocatorIndependent);
           if (property === "target") return Boolean(details.editableTarget);
-          if (property === "color" && details.colorReadOnlyReason) return false;
+          if (details.styleReadOnlyReasons?.[property]) return false;
           return styleWritable
             && propertyTokenSource(property, details.properties[property]) !== "css-variable";
         })
@@ -1947,8 +1974,8 @@ function liveModelFromAnalysis(source, analysis, {
             ? hrefReadOnlyReason
             : property === "target"
               ? details.targetReadOnlyReason
-              : property === "color"
-                ? details.colorReadOnlyReason || repeatStyleSafetyReason
+              : details.styleReadOnlyReasons?.[property]
+                ? details.styleReadOnlyReasons[property]
               : repeatStyleSafetyReason,
       })]));
     const propertyBoundaryDecisions = Object.fromEntries(Object.keys(details.properties).map((property) => {
@@ -2906,9 +2933,9 @@ function inlineStyle(element, width) {
     paddingTop: styleValue(element, "paddingTop", width) != null ? `${styleValue(element, "paddingTop", width)}px` : undefined,
     paddingBottom: styleValue(element, "paddingBottom", width) != null ? `${styleValue(element, "paddingBottom", width)}px` : undefined,
     fontSize: styleValue(element, "fontSize", width) != null ? `${styleValue(element, "fontSize", width)}px` : classes.includes("text-xs") ? "12px" : classes.includes("text-sm") ? "14px" : classes.includes("text-xl") ? "20px" : undefined,
-    fontWeight: classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined,
-    lineHeight: classes.includes("leading-6") ? "24px" : undefined,
-    letterSpacing: classes.includes("tracking-wide") ? ".06em" : undefined,
+    fontWeight: styleValue(element, "fontWeight", width) || (classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined),
+    lineHeight: styleValue(element, "lineHeight", width) != null ? `${styleValue(element, "lineHeight", width)}px` : classes.includes("leading-6") ? "24px" : undefined,
+    letterSpacing: styleValue(element, "letterSpacing", width) != null ? `${styleValue(element, "letterSpacing", width)}px` : classes.includes("tracking-wide") ? ".06em" : undefined,
     textTransform: classes.includes("uppercase") ? "uppercase" : undefined,
     border: classes.includes("border") ? "1px solid #e2e8f0" : undefined,
     boxShadow: classes.includes("shadow-sm") ? "0 18px 42px rgba(15, 23, 42, .10)" : undefined,

@@ -137,7 +137,7 @@ const FRAME_RESIZE_STEP = 1;
 const SOURCE_RECONNECT_DELAY_MS = 1_200;
 const SOURCE_SERVICE_OFFLINE_MESSAGE = "源码服务已断开，已停止写入并正在重连";
 const PREVIEW_STYLE_PROPERTIES = new Set([
-  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "color", "alignItems", "justifyContent",
+  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems", "justifyContent",
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "marginTop", "marginRight", "marginBottom", "marginLeft",
   "rowGap", "columnGap",
@@ -1112,6 +1112,9 @@ const PROPERTY_TAILWIND_PATTERNS = {
   gap: /^gap-(?:\d+|\[.+\])$/,
   backgroundColor: /^bg-.+/,
   fontSize: /^text-(?:xs|sm|base|lg|[2-9]?xl|\[.+\])$/,
+  fontWeight: /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/,
+  lineHeight: /^leading-(?:none|tight|snug|normal|relaxed|loose|\d+|\[.+\])$/,
+  letterSpacing: /^-?tracking-(?:tighter|tight|normal|wide|wider|widest|\[.+\])$/,
   color: /^text-(?:black|white|transparent|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|\[#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\])$/,
   alignItems: /^items-.+/,
   justifyContent: /^justify-.+/,
@@ -1844,6 +1847,9 @@ function previewElementsForFrame(frame) {
         borderRadius: previewPixel(value("borderRadius")),
         background: value("backgroundColor") || "",
         fontSize: previewPixel(value("fontSize")),
+        fontWeight: value("fontWeight") || "",
+        lineHeight: previewPixel(value("lineHeight")),
+        letterSpacing: previewPixel(value("letterSpacing")),
         color: value("color") || "",
         left: previewPixel(value("left")),
         right: previewPixel(value("right")),
@@ -1933,7 +1939,7 @@ function previewStyleInFrames(elementId, property, value) {
   const numericProperties = new Set([
     "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
     "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius",
-    "gap", "rowGap", "columnGap", "fontSize",
+    "gap", "rowGap", "columnGap", "fontSize", "lineHeight", "letterSpacing",
   ]);
   const numeric = Number(value);
   const cssValue = numericProperties.has(property)
@@ -1953,6 +1959,29 @@ function previewStyleInFrames(elementId, property, value) {
       value: cssValue,
     }, "*");
   }
+}
+
+function settleStylePreviewInFrames(element, property, expectedToken, selection) {
+  if (!PREVIEW_STYLE_PROPERTIES.has(property) || !expectedToken) return null;
+  const settlementId = `preview-settlement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    const expectedValue = effectivePropertyResolution(element, property, frame.width)?.value ?? null;
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:commit-style-preview",
+      frameId: frame.id,
+      settlementId,
+      elementId: element.id,
+      instanceIndex: selection?.instanceIndex ?? null,
+      instanceCount: selection?.instanceCount ?? 0,
+      runtimeId: selection?.runtimeId || null,
+      runtimePath: selection?.runtimePath || null,
+      property,
+      expectedToken,
+      expectedValue,
+    }, "*");
+  }
+  return settlementId;
 }
 
 function previewPropertyInFrames(elementId, property, value) {
@@ -2106,6 +2135,12 @@ function handleFrameMessage(event) {
   if (data.type === "vcc:frame-ready") {
     syncFrameSelection();
     setSpacePanPressed(canvas.spacePressed);
+    return;
+  }
+  if (data.type === "vcc:style-preview-settled") return;
+  if (data.type === "vcc:style-preview-timeout") {
+    elements.writeStatus.textContent = "源码已写入，但当前 Frame 尚未确认 HMR；Preview 已保留以避免闪回旧样式";
+    toast("页面更新确认超时，请检查项目编译状态");
     return;
   }
   if (data.type === "vcc:frame-activate") {
@@ -2769,11 +2804,16 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         .then((result) => {
           committedValue = nextValue;
           if (result?.selectionStillCurrent && PREVIEW_STYLE_PROPERTIES.has(input.dataset.property)) {
-            setTimeout(() => {
-              if (sameSelectionIdentity(renderedSelection)) {
-                previewPropertyInFrames(element.id, input.dataset.property, "");
-              }
-            }, 180);
+            if (result.change?.changed && result.change.afterToken) {
+              settleStylePreviewInFrames(
+                result.element,
+                input.dataset.property,
+                result.change.afterToken,
+                renderedSelection,
+              );
+            } else if (sameSelectionIdentity(renderedSelection)) {
+              previewPropertyInFrames(element.id, input.dataset.property, "");
+            }
           }
         })
         .catch((error) => {
@@ -2939,7 +2979,7 @@ async function applyProperty(property, value, { keepColorPicker = false, selecti
     syncFramePreviews();
     toast(elements.writeStatus.textContent);
   }
-  return { selectionStillCurrent, selection: selectionIdentity(selection) };
+  return { selectionStillCurrent, selection: selectionIdentity(selection), change, element: nextElement };
 }
 
 async function applyAlignment(horizontal, vertical) {

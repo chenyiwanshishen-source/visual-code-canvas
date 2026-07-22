@@ -146,6 +146,56 @@ try {
     throw new Error("Nextly spacing cleanup Undo did not restore the temporary regression copy.");
   }
 
+  const typographyState = await requestJson("/api/state");
+  const typographyHtml = await waitForHtml(typographyState.project.runtime.baseUrl, () => true);
+  const typographyTarget = typographyState.model.elements.find((element) => (
+    element.locatorStatus === "stable"
+    && element.sourceId
+    && typeof element.className === "string"
+    && element.className.length > 0
+    && typographyHtml.includes(element.className)
+    && ["fontWeight", "lineHeight", "letterSpacing"].every((property) => (
+      element.editableProperties?.includes(property)
+      && element.writeTargets?.[property]?.sourceAdapter === "tailwind-static-class"
+    ))
+  ));
+  if (!typographyTarget) {
+    throw new Error("Nextly did not expose a rendered text target for the typography writeback slice.");
+  }
+  const typographySourcePath = resolve(tempRoot, typographyTarget.sourcePath);
+  const originalTypographySource = await readFile(typographySourcePath, "utf8");
+  const typography = await requestJson("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: typographyTarget.sourceHash,
+      mappingRevision: typographyTarget.mappingRevision,
+      locatorFingerprint: typographyTarget.locatorFingerprint,
+      description: "M3-A5.1 Nextly typography",
+      updates: [
+        { elementId: typographyTarget.id, property: "fontWeight", value: "700", breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "lineHeight", value: 27.5, breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "letterSpacing", value: -0.4, breakpoint: "base", codeScope: "instance" },
+      ],
+    }),
+  });
+  const typographySource = await readFile(typographySourcePath, "utf8");
+  const typographyTokens = ["font-bold", "leading-[27.5px]", "-tracking-[0.4px]"];
+  if (
+    typography.changes.length !== 3
+    || !typographyTokens.every((token) => typographySource.includes(token))
+    || typography.model.elements.find((element) => element.id === typographyTarget.id)?.locatorFingerprint !== typographyTarget.locatorFingerprint
+  ) {
+    throw new Error("Nextly typography Commit, Diff, or stable locator validation failed.");
+  }
+  await waitForHtml(typographyState.project.runtime.baseUrl, (html) => (
+    typographyTokens.every((token) => html.includes(token))
+  ));
+  const typographyUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(typographySourcePath, "utf8") !== originalTypographySource || !typographyUndone.canRedo) {
+    throw new Error("Nextly typography Undo did not restore the exact original source.");
+  }
+  await waitForHtml(typographyState.project.runtime.baseUrl, (html) => !html.includes("leading-[27.5px]"));
+
   process.stdout.write(`${JSON.stringify({
     ok: true,
     phase: "M3-A4.9-selected-instance-geometry",
@@ -164,6 +214,9 @@ try {
       "nextly-spacing-atomic-commit-diff-hmr",
       "nextly-spacing-stable-locator",
       "nextly-spacing-undo-redo",
+      "nextly-typography-computed-property-target",
+      "nextly-font-weight-line-height-letter-spacing-commit-diff-hmr",
+      "nextly-typography-stable-locator-undo",
     ],
   }, null, 2)}\n`);
 } finally {

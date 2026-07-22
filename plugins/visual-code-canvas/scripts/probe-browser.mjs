@@ -57,8 +57,12 @@ if (
   || generatedBridgeSource.includes("match(/[d.]+/g)")
   || !generatedBridgeSource.includes("backgroundColor: normalizeCssColorToHex(computed.backgroundColor)")
   || !generatedBridgeSource.includes("color: normalizeCssColorToHex(computed.color)")
+  || !generatedBridgeSource.includes('event.data?.type === "vcc:commit-style-preview"')
+  || !generatedBridgeSource.includes("element.classList.contains(expectedToken)")
+  || !generatedBridgeSource.includes("runtimeProperties(element)[property]")
+  || !generatedBridgeSource.includes('post("vcc:style-preview-settled"')
 ) {
-  throw new Error("The generated live Bridge must preserve CSS color normalization.");
+  throw new Error("The generated live Bridge must preserve CSS color normalization and HMR-confirmed Preview settlement.");
 }
 if (
   !generatedBridgeSource.includes("function startGeometryObservers()")
@@ -763,6 +767,9 @@ if (
     "columnGap",
     "backgroundColor",
     "fontSize",
+    "fontWeight",
+    "lineHeight",
+    "letterSpacing",
     "color",
     "alignItems",
     "justifyContent",
@@ -801,6 +808,19 @@ if (
   throw new Error("The standard Tailwind 5xl-9xl font scale was not parsed into real pixel values.");
 }
 
+const typographyModel = parseLiveSourceModel(`export function Typography() {
+  return <p className="font-medium leading-tight tracking-wide">Typography</p>;
+}`, { relativePath: "src/Typography.tsx" });
+const typographyElement = typographyModel.elements[0];
+if (
+  typographyElement?.properties?.fontWeight?.scopes?.base?.value !== "500"
+  || typographyElement?.properties?.lineHeight?.scopes?.base?.rawToken !== "leading-tight"
+  || typographyElement?.properties?.letterSpacing?.scopes?.base?.rawToken !== "tracking-wide"
+  || !["fontWeight", "lineHeight", "letterSpacing"].every((property) => typographyElement?.editableProperties?.includes(property))
+) {
+  throw new Error("Font weight, relative line-height, and relative letter-spacing tokens were not exposed safely.");
+}
+
 const unresolvedForegroundModel = parseLiveSourceModel(`export function CurrentColorIcon() {
   return <span className="text-[currentColor]">Current</span>;
 }`, { relativePath: "src/CurrentColorIcon.tsx" });
@@ -811,6 +831,18 @@ if (
   || unresolvedForegroundElement?.propertyBoundaryDecisions?.color?.result !== "UNSUPPORTED"
 ) {
   throw new Error("currentColor must remain outside deterministic foreground-color writeback.");
+}
+
+const unsupportedTypographyModel = parseLiveSourceModel(`export function UnsupportedTypography() {
+  return <p className="font-[var(--weight)] leading-[var(--leading)] tracking-[0.02em]">Unsupported</p>;
+}`, { relativePath: "src/UnsupportedTypography.tsx" });
+const unsupportedTypographyElement = unsupportedTypographyModel.elements[0];
+if (!["fontWeight", "lineHeight", "letterSpacing"].every((property) => (
+  !unsupportedTypographyElement?.editableProperties?.includes(property)
+  && unsupportedTypographyElement?.propertyReadOnlyReasons?.[property]?.code === "UNSUPPORTED_ADAPTER"
+  && unsupportedTypographyElement?.propertyBoundaryDecisions?.[property]?.result === "UNSUPPORTED"
+))) {
+  throw new Error("Unsupported typography units and CSS variables must remain outside deterministic writeback.");
 }
 
 const spacingBoundarySource = `export function SpacingBoundary() {
@@ -1016,8 +1048,12 @@ try {
     || !appSource.includes("function normalizeColorInput(value)")
     || !appSource.includes("normalizeCssColorToHex(value) || normalizeHexInput(value)")
     || !appSource.includes("const colorValue = normalizeColorInput(value) || value")
-    || !appSource.includes('"fontSize", "color", "alignItems"')
+    || !appSource.includes('"fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems"')
     || !appSource.includes('color: value("color") || ""')
+    || !appSource.includes('type: "vcc:commit-style-preview"')
+    || !appSource.includes("effectivePropertyResolution(element, property, frame.width)?.value")
+    || !appSource.includes("result.change.afterToken")
+    || appSource.includes("}, 180);")
     || !appSource.includes('type: "vcc:set-geometry-property"')
     || !appSource.includes('input.addEventListener("focus", () => setGeometryPropertyInSelection')
     || !appSource.includes('if (event.key === "Escape")')
@@ -1058,9 +1094,12 @@ try {
   if (
     !titleElement?.properties.textContent
     || !titleElement?.properties.fontSize
+    || titleElement?.properties.fontWeight?.scopes?.base?.value !== "600"
+    || !titleElement?.properties.lineHeight
+    || !titleElement?.properties.letterSpacing
     || titleElement?.properties.color?.scopes?.base?.value !== "#0f172a"
   ) {
-    throw new Error("Static JSX text, font-size, and foreground-color properties were not exposed.");
+    throw new Error("Static JSX text and typography properties were not exposed.");
   }
   const buttonElement = initial.model.elements.find((element) => element.id === "primaryAction");
   if (!buttonElement?.properties.paddingX || !buttonElement?.properties.paddingY) {
@@ -1286,10 +1325,55 @@ try {
     throw new Error("Arbitrary HEX color did not round-trip through the source model.");
   }
 
-  const foregroundColor = await json("/api/style", {
+  const fontWeight = await json("/api/style", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: color.sourceHash,
+      elementId: "title",
+      property: "fontWeight",
+      value: "700",
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (!fontWeight.source.includes("text-2xl font-bold text-slate-900")) {
+    throw new Error("Font-weight writeback failed.");
+  }
+
+  const lineHeight = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: fontWeight.sourceHash,
+      elementId: "title",
+      property: "lineHeight",
+      value: 27.5,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (!lineHeight.source.includes("leading-[27.5px]")) {
+    throw new Error("Fractional line-height writeback failed.");
+  }
+
+  const letterSpacing = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: lineHeight.sourceHash,
+      elementId: "title",
+      property: "letterSpacing",
+      value: -0.4,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (!letterSpacing.source.includes("-tracking-[0.4px]")) {
+    throw new Error("Negative fractional letter-spacing writeback failed.");
+  }
+
+  const foregroundColor = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: letterSpacing.sourceHash,
       elementId: "title",
       property: "color",
       value: "#ff3366",
@@ -1298,7 +1382,7 @@ try {
     }),
   });
   if (
-    !foregroundColor.source.includes("text-2xl font-semibold text-[#ff3366]")
+    !foregroundColor.source.includes("text-2xl font-bold text-[#ff3366] leading-[27.5px] -tracking-[0.4px]")
     || foregroundColor.source.includes("text-slate-900")
   ) {
     throw new Error("Foreground text color writeback failed.");
@@ -1306,6 +1390,13 @@ try {
   const reparsedTitle = foregroundColor.model.elements.find((element) => element.id === "title");
   if (reparsedTitle?.properties.color?.scopes.base?.value !== "#ff3366") {
     throw new Error("Foreground text color did not round-trip through the source model.");
+  }
+  if (
+    reparsedTitle?.properties.fontWeight?.scopes.base?.value !== "700"
+    || reparsedTitle?.properties.lineHeight?.scopes.base?.value !== 27.5
+    || reparsedTitle?.properties.letterSpacing?.scopes.base?.value !== -0.4
+  ) {
+    throw new Error("Typography properties did not round-trip through the source model.");
   }
 
   const moved = await json("/api/styles", {
@@ -1999,6 +2090,8 @@ server.listen(port, "127.0.0.1");
       "in-dom-iro-color-picker",
       "arbitrary-hex-alpha-writeback",
       "foreground-color-writeback-currentcolor-safety",
+      "font-weight-line-height-letter-spacing-writeback",
+      "hmr-confirmed-preview-settlement",
       "absolute-position-writeback",
       "undo-redo",
       "external-conflict-protection",

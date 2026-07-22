@@ -308,6 +308,21 @@ const FONT_SIZE_VALUES = new Map([
   [72, "7xl"], [96, "8xl"], [128, "9xl"],
 ]);
 
+const FONT_WEIGHT_VALUES = new Map([
+  ["100", "thin"], ["200", "extralight"], ["300", "light"],
+  ["400", "normal"], ["500", "medium"], ["600", "semibold"],
+  ["700", "bold"], ["800", "extrabold"], ["900", "black"],
+]);
+
+const LINE_HEIGHT_VALUES = new Map([
+  [12, "3"], [16, "4"], [20, "5"], [24, "6"], [28, "7"],
+  [32, "8"], [36, "9"], [40, "10"],
+]);
+
+const LETTER_SPACING_VALUES = new Map([[0, "normal"]]);
+const RELATIVE_LINE_HEIGHT_TOKENS = ["none", "tight", "snug", "normal", "relaxed", "loose"];
+const RELATIVE_LETTER_SPACING_TOKENS = ["tighter", "tight", "wide", "wider", "widest"];
+
 const COLOR_VALUES = new Map([
   ["#ffffff", "white"], ["#f8fafc", "slate-50"], ["#f0fdf4", "green-50"],
   ["#ecfdf5", "emerald-50"], ["#eff6ff", "blue-50"], ["#f5f3ff", "violet-50"],
@@ -339,14 +354,17 @@ function runtimeDefinition({
   max,
   step,
   allowNegative = false,
+  allowFractional = false,
+  tokenSuffixes = [],
 }) {
   const control = kind === "enum" ? "select" : kind;
   const valueType = kind === "number" ? "number" : kind === "color" ? "color" : kind === "enum" ? "enum" : "string";
   const arbitrary = kind === "number"
-    ? "|\\[\\d+px\\]"
+    ? "\\[\\d+(?:\\.\\d+)?px\\]"
     : kind === "color"
-      ? "|\\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\]|\\[var\\(--[A-Za-z0-9_-]+\\)\\]"
+      ? "\\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\]|\\[var\\(--[A-Za-z0-9_-]+\\)\\]"
       : "";
+  const tokenAlternatives = [...values.values(), ...tokenSuffixes, arbitrary].filter(Boolean).join("|");
   const definition = {
     id,
     property,
@@ -362,8 +380,10 @@ function runtimeDefinition({
     max,
     step,
     allowNegative,
+    allowFractional,
+    tokenSuffixes,
     unit: kind === "number" ? "px" : "",
-    tokenPattern: new RegExp(`^${allowNegative ? "-?" : ""}${prefix}-(?:${[...values.values()].join("|")}${arbitrary})$`),
+    tokenPattern: new RegExp(`^${allowNegative ? "-?" : ""}${prefix}-(?:${tokenAlternatives})$`),
     sourceAdapters: ["tailwind-static-class"],
     supportedContexts: ["base", "responsive-breakpoint"],
     fixtureWritable: true,
@@ -451,6 +471,9 @@ export const STYLE_DEFINITIONS = {
   columnGap: runtimeDefinition({ id: "layout.column-gap", property: "columnGap", label: "列间距", group: "layout", kind: "number", prefix: "gap-x", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   borderRadius: runtimeDefinition({ id: "border.radius", property: "borderRadius", label: "圆角", group: "border", kind: "number", prefix: "rounded", values: RADIUS_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   fontSize: runtimeDefinition({ id: "typography.font-size", property: "fontSize", label: "字号", group: "typography", kind: "number", prefix: "text", values: FONT_SIZE_VALUES, defaultValue: 16, liveWritable: true, min: 0, max: 9999, step: 1 }),
+  fontWeight: runtimeDefinition({ id: "typography.font-weight", property: "fontWeight", label: "字重", group: "typography", kind: "enum", prefix: "font", values: FONT_WEIGHT_VALUES, defaultValue: "400", liveWritable: true }),
+  lineHeight: runtimeDefinition({ id: "typography.line-height", property: "lineHeight", label: "行高", group: "typography", kind: "number", prefix: "leading", values: LINE_HEIGHT_VALUES, defaultValue: 24, liveWritable: true, min: 0, max: 9999, step: 0.1, allowFractional: true, tokenSuffixes: RELATIVE_LINE_HEIGHT_TOKENS }),
+  letterSpacing: runtimeDefinition({ id: "typography.letter-spacing", property: "letterSpacing", label: "字间距", group: "typography", kind: "number", prefix: "tracking", values: LETTER_SPACING_VALUES, defaultValue: 0, liveWritable: true, min: -100, max: 100, step: 0.1, allowNegative: true, allowFractional: true, tokenSuffixes: RELATIVE_LETTER_SPACING_TOKENS }),
   color: runtimeDefinition({ id: "typography.color", property: "color", label: "文字颜色", group: "typography", kind: "color", prefix: "text", values: COLOR_VALUES, defaultValue: "#0f172a", liveWritable: true }),
   left: runtimeDefinition({ id: "position.left", property: "left", label: "Left", group: "position", kind: "number", prefix: "left", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   right: runtimeDefinition({ id: "position.right", property: "right", label: "Right", group: "position", kind: "number", prefix: "right", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
@@ -487,6 +510,9 @@ const LIVE_PROPERTY_ORDER = [
   "columnGap",
   "backgroundColor",
   "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
   "color",
   "alignItems",
   "justifyContent",
@@ -574,15 +600,16 @@ export const STATIC_TAILWIND_ADAPTER = {
       if (/^\[var\(--[A-Za-z0-9_-]+\)\]$/.test(suffix)) return suffix.slice(1, -1);
       return normalizeHexColor(suffix.slice(1, -1));
     }
-    const arbitraryPixel = suffix.match(/^\[(\d+)px\]$/);
+    const arbitraryPixel = suffix.match(/^\[(\d+(?:\.\d+)?)px\]$/);
     if (arbitraryPixel) return (negative ? -1 : 1) * Number(arbitraryPixel[1]);
     return null;
   },
   writeToken(definition, value) {
     const normalized = definition.kind === "number" ? Number(value) : String(value).toLowerCase();
     if (definition.kind === "number") {
-      if (!Number.isFinite(normalized) || !Number.isInteger(normalized) || normalized < definition.min || normalized > definition.max) {
-        throw new Error(`${definition.label} must be an integer from ${definition.min} to ${definition.max}${definition.unit}.`);
+      if (!Number.isFinite(normalized) || (!definition.allowFractional && !Number.isInteger(normalized)) || normalized < definition.min || normalized > definition.max) {
+        const precision = definition.allowFractional ? "number" : "integer";
+        throw new Error(`${definition.label} must be a ${precision} from ${definition.min} to ${definition.max}${definition.unit}.`);
       }
       const magnitude = Math.abs(normalized);
       const token = `${definition.prefix}-${definition.values.get(magnitude) || `[${magnitude}px]`}`;
