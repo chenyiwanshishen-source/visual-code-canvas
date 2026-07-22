@@ -1,0 +1,6 @@
+[submodule "test-projects/nextly-template"]
+	path = test-projects/nextly-template
+	url = https://github.com/web3templates/nextly-template.git
+[submodule "test-projects/tailadmin-nextjs"]
+	path = test-projects/tailadmin-nextjs
+	url = https://github.com/TailAdmin/free-nextjs-admin-dashboard.git

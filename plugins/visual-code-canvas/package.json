@@ -1,0 +1,29 @@
+{
+  "name": "visual-code-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check ./browser/lib/canvas-geometry-runtime.mjs && node --check ./browser/lib/property-protocol.mjs && node --check ./browser/lib/source-model.mjs && node --check ./browser/lib/live-instrumentation.mjs && node --check ./browser/lib/project-runtime.mjs && node --check ./browser/lib/route-discovery.mjs && node --check ./browser/server.mjs && node --check ./browser/public/color-utils.js && node --check ./browser/public/app.js && node --check ./mcp/server.mjs && node --check ./mcp/lib/widget-resource.mjs && node --check ./scripts/report-coverage.mjs && node --check ./scripts/probe-boundary.mjs && node --check ./scripts/probe-browser.mjs && node --check ./scripts/probe-recovery.mjs && node --check ./scripts/probe-nextly-text.mjs && node --check ./scripts/probe-nextly-href.mjs && node --check ./scripts/probe-nextly-target.mjs && node --check ./scripts/probe-nextly-spacing.mjs && node --check ./scripts/probe-tailadmin-static-data.mjs && node --check ./scripts/probe-mcp.mjs",
+    "dev:browser": "node ./browser/server.mjs --project-dir ../../ --port 41737",
+    "probe:browser": "node ./scripts/probe-browser.mjs",
+    "probe:recovery": "node ./scripts/probe-recovery.mjs",
+    "probe:nextly-text": "node ./scripts/probe-nextly-text.mjs",
+    "probe:nextly-href": "node ./scripts/probe-nextly-href.mjs",
+    "probe:nextly-target": "node ./scripts/probe-nextly-target.mjs",
+    "probe:nextly-spacing": "node ./scripts/probe-nextly-spacing.mjs",
+    "probe:tailadmin-static-data": "node ./scripts/probe-tailadmin-static-data.mjs",
+    "probe:mcp": "node ./scripts/probe-mcp.mjs",
+    "probe:boundary": "node ./scripts/probe-boundary.mjs",
+    "report:coverage": "node ./scripts/report-coverage.mjs",
+    "quality": "npm run check && npm run probe:boundary && npm run probe:mcp && npm run probe:browser && npm run probe:recovery && npm run probe:nextly-spacing && npm run probe:tailadmin-static-data && npm run report:coverage"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.7",
+    "@jaames/iro": "^5.5.2",
+    "@modelcontextprotocol/ext-apps": "^1.7.4",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "magic-string": "^1.0.0",
+    "zod": "^4.4.3"
+  }
+}

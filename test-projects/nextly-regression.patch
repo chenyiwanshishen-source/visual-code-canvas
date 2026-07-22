@@ -1,0 +1,236 @@
+diff --git a/package.json b/package.json
+index 27c5bad..912bc53 100644
+--- a/package.json
++++ b/package.json
+@@ -38,5 +38,6 @@
+     "postcss": "^8",
+     "tailwindcss": "^3.4.1",
+     "typescript": "^5"
+-  }
++  },
++  "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"
+ }
+diff --git a/src/components/Footer.tsx b/src/components/Footer.tsx
+index 10980ca..bbc9436 100644
+--- a/src/components/Footer.tsx
++++ b/src/components/Footer.tsx
+@@ -4,7 +4,13 @@ import React from "react";
+ import { Container } from "@/components/Container";
+ 
+ export function Footer() {
+-  const navigation = ["Product", "Features", "Pricing", "Company", "Blog"];
++  const navigation = [
++    { label: "Product", href: "/product" },
++    { label: "Features", href: "/features" },
++    { label: "Pricing", href: "/pricing" },
++    { label: "Company", href: "/company" },
++    { label: "Blog", href: "/blog" },
++  ];
+   const legal = ["Terms", "Privacy", "Legal"];
+   return (
+     <div className="relative">
+@@ -53,13 +59,13 @@ export function Footer() {
+ 
+           <div>
+             <div className="flex flex-wrap w-full -mt-2 -ml-3 lg:ml-0">
+-              {navigation.map((item, index) => (
++              {navigation.map((item) => (
+                 <Link
+-                  key={index}
+-                  href="/"
++                  key={item.href}
++                  href={item.href}
+                   className="w-full px-4 py-2 text-gray-500 rounded-md dark:text-gray-300 hover:text-indigo-500 focus:text-indigo-500 focus:bg-indigo-100 focus:outline-none dark:focus:bg-trueGray-700"
+                 >
+-                  {item}
++                  {item.label}
+                 </Link>
+               ))}
+             </div>
+diff --git a/src/components/Hero.tsx b/src/components/Hero.tsx
+index be246a0..6a2a0d4 100644
+--- a/src/components/Hero.tsx
++++ b/src/components/Hero.tsx
+@@ -20,9 +20,9 @@ export const Hero = () => {
+             <div className="flex flex-col items-start space-y-3 sm:space-x-4 sm:space-y-0 sm:items-center sm:flex-row">
+               <a
+                 href="https://web3templates.com/templates/nextly-landing-page-template-for-startups"
+-                target="_blank"
++                target="_self"
+                 rel="noopener"
+-                className="px-8 py-4 text-lg font-medium text-center text-white bg-indigo-600 rounded-md ">
++                className="px-8 py-4 text-xl font-medium text-center text-white bg-indigo-600 rounded-xl">
+                 Download for Free
+               </a>
+               <a
+diff --git a/src/components/Navbar.tsx b/src/components/Navbar.tsx
+index 69b784c..60cd0d8 100644
+--- a/src/components/Navbar.tsx
++++ b/src/components/Navbar.tsx
+@@ -6,11 +6,11 @@ import { Disclosure } from "@headlessui/react";
+ 
+ export const Navbar = () => {
+   const navigation = [
+-    "Product",
+-    "Features",
+-    "Pricing",
+-    "Company",
+-    "Blog",
++    { label: "Product", href: "/product" },
++    { label: "Features", href: "/features" },
++    { label: "Pricing", href: "/pricing" },
++    { label: "Company", href: "/company" },
++    { label: "Blog", href: "/blog" },
+   ];
+ 
+   return (
+@@ -70,9 +70,9 @@ export const Navbar = () => {
+ 
+                 <Disclosure.Panel className="flex flex-wrap w-full my-5 lg:hidden">
+                   <>
+-                    {navigation.map((item, index) => (
+-                      <Link key={index} href="/" className="w-full px-4 py-2 -ml-4 text-gray-500 rounded-md dark:text-gray-300 hover:text-indigo-500 focus:text-indigo-500 focus:bg-indigo-100 dark:focus:bg-gray-800 focus:outline-none">
+-                          {item}
++                    {navigation.map((item) => (
++                      <Link key={item.href} href={item.href} className="w-full px-4 py-2 -ml-4 text-gray-500 rounded-md dark:text-gray-300 hover:text-indigo-500 focus:text-indigo-500 focus:bg-indigo-100 dark:focus:bg-gray-800 focus:outline-none">
++                          {item.label}
+                       </Link>
+                     ))}
+                     <Link href="/" className="w-full px-6 py-2 mt-3 text-center text-white bg-indigo-600 rounded-md lg:ml-5">         
+@@ -87,10 +87,10 @@ export const Navbar = () => {
+         {/* menu  */}
+         <div className="hidden text-center lg:flex lg:items-center">
+           <ul className="items-center justify-end flex-1 pt-6 list-none lg:pt-0 lg:flex">
+-            {navigation.map((menu, index) => (
+-              <li className="mr-3 nav__item" key={index}>
+-                <Link href="/" className="inline-block px-4 py-2 text-lg font-normal text-gray-800 no-underline rounded-md dark:text-gray-200 hover:text-indigo-500 focus:text-indigo-500 focus:bg-indigo-100 focus:outline-none dark:focus:bg-gray-800">
+-                    {menu}
++            {navigation.map((menu) => (
++              <li className="mr-3 nav__item" key={menu.href}>
++                <Link href={menu.href} className="inline-block px-4 py-2 text-lg font-normal text-gray-800 no-underline rounded-md dark:text-gray-200 hover:text-indigo-500 focus:text-indigo-500 focus:bg-indigo-100 focus:outline-none dark:focus:bg-gray-800">
++                    {menu.label}
+                 </Link>
+               </li>
+             ))}
+@@ -101,4 +101,3 @@ export const Navbar = () => {
+     </div>
+   );
+ }
+-
+diff --git a/src/app/company/page.tsx b/src/app/company/page.tsx
+new file mode 100644
+index 0000000..2ce8e2a
+--- /dev/null
++++ b/src/app/company/page.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++
++export default function CompanyPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Company test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This is a minimal secondary page for navigation testing.</p>
++      <Link href="/" className="mt-8 inline-block text-indigo-600">← Back to home</Link>
++    </main>
++  );
++}
+diff --git a/src/app/features/page.tsx b/src/app/features/page.tsx
+new file mode 100644
+index 0000000..5aa4566
+--- /dev/null
++++ b/src/app/features/page.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++
++export default function FeaturesPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Features test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This is a minimal secondary page for navigation testing.</p>
++      <Link href="/" className="mt-8 inline-block text-indigo-600">← Back to home</Link>
++    </main>
++  );
++}
+diff --git a/src/app/pricing/page.tsx b/src/app/pricing/page.tsx
+new file mode 100644
+index 0000000..e3d8940
+--- /dev/null
++++ b/src/app/pricing/page.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++
++export default function PricingPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Pricing test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This is a minimal secondary page for navigation testing.</p>
++      <Link href="/" className="mt-8 inline-block text-indigo-600">← Back to home</Link>
++    </main>
++  );
++}
+diff --git a/src/app/product/page.tsx b/src/app/product/page.tsx
+new file mode 100644
+index 0000000..e17f6d4
+--- /dev/null
++++ b/src/app/product/page.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++
++export default function ProductPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Product test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This is a minimal secondary page for navigation testing.</p>
++      <Link href="/" className="mt-8 inline-block text-indigo-600">← Back to home</Link>
++    </main>
++  );
++}
+diff --git a/src/app/blog/page.tsx b/src/app/blog/page.tsx
+new file mode 100644
+index 0000000..056078a
+--- /dev/null
++++ b/src/app/blog/page.tsx
+@@ -0,0 +1,12 @@
++import Link from "next/link";
++
++export default function BlogPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Blog test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This is a minimal secondary page for navigation testing.</p>
++      <Link href="/blog/article-demo" className="mt-8 block text-indigo-600">Open article demo →</Link>
++      <Link href="/" className="mt-8 inline-block text-indigo-600">← Back to home</Link>
++    </main>
++  );
++}
+diff --git a/src/app/blog/article-demo/page.tsx b/src/app/blog/article-demo/page.tsx
+new file mode 100644
+index 0000000..834dcc4
+--- /dev/null
++++ b/src/app/blog/article-demo/page.tsx
+@@ -0,0 +1,11 @@
++import Link from "next/link";
++
++export default function ArticleDemoPage() {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Article demo test page</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">This nested static page is used to verify the page route tree.</p>
++      <Link href="/blog" className="mt-8 inline-block text-indigo-600">← Back to blog</Link>
++    </main>
++  );
++}
+diff --git a/src/app/blog/[slug]/page.tsx b/src/app/blog/[slug]/page.tsx
+new file mode 100644
+index 0000000..0c08d36
+--- /dev/null
++++ b/src/app/blog/[slug]/page.tsx
+@@ -0,0 +1,8 @@
++export default function DynamicBlogPage({ params }: { params: { slug: string } }) {
++  return (
++    <main className="min-h-screen bg-white px-8 py-20 text-gray-900 dark:bg-trueGray-900 dark:text-white">
++      <h1 className="text-4xl font-semibold">Dynamic blog template</h1>
++      <p className="mt-4 text-lg text-gray-600 dark:text-gray-300">Current slug: {params.slug}</p>
++    </main>
++  );
++}

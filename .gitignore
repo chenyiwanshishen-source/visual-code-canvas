@@ -1,0 +1,15 @@
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+
+# External regression projects are tracked as pinned Git submodules.
+test-projects/*/node_modules/
+test-projects/*/.next/

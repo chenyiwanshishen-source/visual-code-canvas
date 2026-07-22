@@ -1,0 +1,474 @@
+import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { startVisualCodeCanvasBrowser } from "../browser/server.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspaceRoot = resolve(here, "../../..");
+const tailAdminRoot = resolve(workspaceRoot, "test-projects/tailadmin-nextjs");
+const tempRoot = await mkdtemp(resolve(tmpdir(), "visual-code-canvas-tailadmin-static-data-"));
+const excludedNames = new Set([".git", ".next", "node_modules"]);
+let runtime = null;
+
+async function requestJson(path, options, expectedStatus = 200) {
+  const response = await fetch(new URL(path, runtime.url), {
+    ...options,
+    headers: { "Content-Type": "application/json" },
+  });
+  const payload = await response.json();
+  if (response.status !== expectedStatus) {
+    throw new Error(`Expected ${expectedStatus}, received ${response.status}: ${JSON.stringify(payload)}`);
+  }
+  return payload;
+}
+
+async function waitForHtml(url, predicate, timeoutMs = 25_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await fetch(url);
+    const html = await response.text();
+    if (response.ok && predicate(html)) return html;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 150));
+  }
+  throw new Error("Timed out waiting for TailAdmin HMR to reflect the static data text transaction.");
+}
+
+try {
+  await cp(tailAdminRoot, tempRoot, {
+    recursive: true,
+    filter(source) {
+      if (source === tailAdminRoot) return true;
+      return !excludedNames.has(basename(source));
+    },
+  });
+  await symlink(resolve(tailAdminRoot, "node_modules"), resolve(tempRoot, "node_modules"), "dir");
+  runtime = await startVisualCodeCanvasBrowser({ projectDir: tempRoot, port: 0 });
+  const initial = await requestJson("/api/state");
+  if (
+    initial.project.framework.id !== "next"
+    || String(initial.project.framework.version).replace(/^\^/, "") !== "16.1.6"
+    || initial.project.mapping.status !== "ready"
+    || initial.phase !== "M3-A4.9-selected-instance-geometry"
+  ) {
+    throw new Error(`TailAdmin did not start with the M3-A4.9 instance-override ready Next.js 16 mapping: ${JSON.stringify({ phase: initial.phase, project: initial.project })}`);
+  }
+
+  let target = initial.model.elements.find((element) => (
+    element.sourcePath === "src/layout/AppSidebar.tsx"
+    && element.sourceId.startsWith("src/layout/AppSidebar.tsx:131:")
+  ));
+  if (
+    target?.locatorStatus !== "stable"
+    || target.textSourceKind !== "jsx-static-data"
+    || target.className !== "menu-item-text"
+    || !target.editableProperties?.includes("textContent")
+    || !target.editableProperties?.includes("fontSize")
+    || target.writeTargets?.textContent?.sourceAdapter !== "jsx-static-data"
+    || target.writeTargets?.textContent?.repeat?.strategy !== "runtime-instance-path"
+    || target.writeTargets?.fontSize?.repeat?.strategy !== "runtime-instance-path"
+    || target.writeTargets?.textContent?.repeat?.repeatRootElementId !== target.textDataBinding?.repeatRootElementId
+    || target.textDataBinding?.candidateCount !== 9
+    || !target.textDataBinding?.repeatRootElementId
+  ) {
+    throw new Error(`TailAdmin Dashboard did not expose a stable static-data WriteTarget: ${JSON.stringify(target)}`);
+  }
+
+  let badgeDefinition = initial.model.elements.find((element) => (
+    element.sourcePath === "src/components/ui/badge/Badge.tsx"
+    && element.sourceId.startsWith("src/components/ui/badge/Badge.tsx:71:")
+  ));
+  const badgeCallSites = badgeDefinition?.valueProvenance?.componentBoundary?.callSites || [];
+  const orderRateCall = badgeCallSites.find((callsite) => (
+    callsite.sourcePath === "src/components/ecommerce/EcommerceMetrics.tsx"
+    && callsite.childValues.some((origin) => origin.valuePreview === "9.05%")
+  ));
+  const customerRateCall = badgeCallSites.find((callsite) => (
+    callsite.sourcePath === "src/components/ecommerce/EcommerceMetrics.tsx"
+    && callsite.childValues.some((origin) => origin.valuePreview === "11.01%")
+  ));
+  const chartOwner = initial.model.elements.find((element) => (
+    element.sourcePath === "src/components/ecommerce/MonthlyTarget.tsx"
+    && element.sourceId.startsWith("src/components/ecommerce/MonthlyTarget.tsx:114:")
+  ));
+  const chartCall = chartOwner?.valueProvenance?.nestedComponents?.find((callsite) => (
+    callsite.componentName === "ReactApexChart"
+  ));
+  const chartSeries = chartCall?.propValues.find((entry) => entry.name === "series")?.origin;
+  const chartOptions = chartCall?.propValues.find((entry) => entry.name === "options")?.origin;
+  if (
+    badgeDefinition?.valueProvenance?.status !== "candidate"
+    || !badgeDefinition.editableProperties?.includes("fontSize")
+    || badgeDefinition.writeTargets?.fontSize?.sourceAdapter !== "component-callsite-class"
+    || badgeDefinition.instanceCallsiteOverride?.strategy !== "component-callsite-class"
+    || !orderRateCall
+    || !customerRateCall
+    || orderRateCall.sourceId === customerRateCall.sourceId
+    || chartCall?.definitionStatus !== "unresolved-or-third-party"
+    || chartSeries?.kind !== "local-array"
+    || chartSeries.valuePreview !== "[75.55]"
+    || !chartSeries.chain.some((step) => step.kind === "local-declaration")
+    || chartOptions?.kind !== "local-object"
+    || initial.model.provenanceCoverage?.componentCallsiteCount < 450
+    || initial.model.provenanceCoverage?.componentBoundaryElementCount < 90
+  ) {
+    throw new Error(`TailAdmin value provenance graph is incomplete: ${JSON.stringify({
+      badgeStatus: badgeDefinition?.valueProvenance?.status,
+      badgeCallSiteCount: badgeCallSites.length,
+      orderRateCall: orderRateCall?.sourceId || null,
+      customerRateCall: customerRateCall?.sourceId || null,
+      chartComponent: chartCall?.componentName || null,
+      chartDefinitionStatus: chartCall?.definitionStatus || null,
+      chartSeries: chartSeries ? { kind: chartSeries.kind, valuePreview: chartSeries.valuePreview, sourceId: chartSeries.sourceId } : null,
+      chartOptions: chartOptions ? { kind: chartOptions.kind, valuePreview: chartOptions.valuePreview, sourceId: chartOptions.sourceId } : null,
+      provenanceCoverage: initial.model.provenanceCoverage,
+    })}`);
+  }
+
+  const badgeDefinitionPath = resolve(tempRoot, badgeDefinition.sourcePath);
+  const badgeCallsitePath = resolve(tempRoot, orderRateCall.sourcePath);
+  const originalBadgeDefinitionSource = await readFile(badgeDefinitionPath, "utf8");
+  const originalBadgeCallsiteSource = await readFile(badgeCallsitePath, "utf8");
+  const componentStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: badgeDefinition.sourceHash,
+      mappingRevision: badgeDefinition.mappingRevision,
+      locatorFingerprint: badgeDefinition.locatorFingerprint,
+      elementId: badgeDefinition.id,
+      property: "fontSize",
+      runtimeValue: "9.05%",
+      value: 20,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  const componentDefinitionWritten = await readFile(badgeDefinitionPath, "utf8");
+  const componentCallsiteWritten = await readFile(badgeCallsitePath, "utf8");
+  if (
+    !componentDefinitionWritten.includes("className?: string;")
+    || !componentDefinitionWritten.includes('${className ?? ""}')
+    || !componentCallsiteWritten.includes('<Badge className="text-xl" color="error">')
+    || componentCallsiteWritten.includes('<Badge className="text-xl" color="success">')
+    || componentStyle.changes[0]?.instanceOverride?.strategy !== "component-callsite-class"
+    || componentStyle.lastTransaction?.files?.length !== 2
+    || !componentStyle.canUndo
+  ) {
+    throw new Error(`TailAdmin component callsite instance override was not written atomically: ${JSON.stringify({
+      change: componentStyle.changes[0],
+      transaction: componentStyle.lastTransaction,
+    })}`);
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /<span class="[^"]*text-xl[^"]*"[^>]*>[\s\S]{0,500}9\.05%/.test(html)
+    && !/<span class="[^"]*text-xl[^"]*"[^>]*>[\s\S]{0,500}11\.01%/.test(html)
+  ));
+  const componentUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (
+    await readFile(badgeDefinitionPath, "utf8") !== originalBadgeDefinitionSource
+    || await readFile(badgeCallsitePath, "utf8") !== originalBadgeCallsiteSource
+    || !componentUndone.canRedo
+  ) {
+    throw new Error("TailAdmin component callsite Undo did not restore both exact source files.");
+  }
+  const componentRedone = await requestJson("/api/redo", { method: "POST", body: "{}" });
+  if (
+    await readFile(badgeDefinitionPath, "utf8") !== componentDefinitionWritten
+    || await readFile(badgeCallsitePath, "utf8") !== componentCallsiteWritten
+    || !componentRedone.canUndo
+  ) {
+    throw new Error("TailAdmin component callsite Redo did not replay both source files.");
+  }
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (
+    await readFile(badgeDefinitionPath, "utf8") !== originalBadgeDefinitionSource
+    || await readFile(badgeCallsitePath, "utf8") !== originalBadgeCallsiteSource
+  ) {
+    throw new Error("TailAdmin component callsite cleanup did not restore the regression copy.");
+  }
+  const refreshedAfterComponentStyle = await requestJson("/api/state");
+  badgeDefinition = refreshedAfterComponentStyle.model.elements.find((element) => (
+    element.sourcePath === "src/components/ui/badge/Badge.tsx"
+    && element.sourceId.startsWith("src/components/ui/badge/Badge.tsx:71:")
+  ));
+  target = refreshedAfterComponentStyle.model.elements.find((element) => element.id === target.id);
+  if (!badgeDefinition || !target) {
+    throw new Error("TailAdmin component callsite cleanup lost a stable source identity.");
+  }
+
+  const sourcePath = resolve(tempRoot, target.sourcePath);
+  const originalSource = await readFile(sourcePath, "utf8");
+  const originalHtml = await waitForHtml(initial.project.runtime.baseUrl, (html) => html.includes("Dashboard"));
+  if (!originalHtml.includes("Forms") || !originalHtml.includes("Tables")) {
+    throw new Error("TailAdmin sidebar did not render the expected static list labels.");
+  }
+
+  const mismatchedInstance = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "fontSize",
+      runtimeValue: "Forms",
+      runtimeInstancePath: [{
+        elementId: target.textDataBinding.repeatRootElementId,
+        instanceIndex: 0,
+        instanceCount: 9,
+        runtimeValue: "Forms",
+      }],
+      value: 20,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  }, 422);
+  if (
+    mismatchedInstance.boundaryDecision?.result !== "SAFETY_BLOCKED"
+    || await readFile(sourcePath, "utf8") !== originalSource
+  ) {
+    throw new Error("TailAdmin repeat style write did not block a runtime value that disagreed with its static candidate.");
+  }
+
+  const instanceStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "fontSize",
+      runtimeValue: "Dashboard",
+      runtimeInstancePath: [{
+        elementId: target.textDataBinding.repeatRootElementId,
+        instanceIndex: 0,
+        instanceCount: 9,
+        runtimeValue: "Dashboard",
+      }],
+      value: 20,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  const instanceStyleSource = await readFile(sourcePath, "utf8");
+  const instanceStyleTarget = instanceStyle.model.elements.find((element) => element.id === target.id);
+  if (
+    !instanceStyleSource.includes("new WeakMap<object, string>([[navItems[0], \"text-xl\"]])")
+    || !instanceStyleSource.includes(".get(nav) ?? \"\"")
+    || instanceStyle.changes[0]?.instanceOverride?.version !== "InstanceOverrideTarget/v1"
+    || instanceStyle.changes[0]?.instanceOverride?.candidateIndex !== 0
+    || instanceStyle.changes[0]?.boundaryDecision?.result !== "DIRECT"
+    || instanceStyle.changes[0]?.boundaryDecision?.evidence?.identityEvidence?.details?.instanceIndex !== 0
+    || instanceStyle.changes[0]?.boundaryDecision?.evidence?.identityEvidence?.details?.instanceCount !== 9
+    || instanceStyleTarget?.locatorFingerprint !== target.locatorFingerprint
+    || !instanceStyleTarget?.instanceOverrideName
+  ) {
+    throw new Error(`TailAdmin selected list item did not create a stable InstanceOverrideTarget/v1 source write: ${JSON.stringify({
+      sourceHasMap: instanceStyleSource.includes("new WeakMap<object, string>([[navItems[0], \"text-xl\"]])"),
+      sourceHasLookup: instanceStyleSource.includes(".get(nav) ?? \"\""),
+      change: instanceStyle.changes[0],
+      target: instanceStyleTarget && {
+        id: instanceStyleTarget.id,
+        locatorFingerprint: instanceStyleTarget.locatorFingerprint,
+        instanceOverrideName: instanceStyleTarget.instanceOverrideName,
+      },
+    })}`);
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /class="menu-item-text text-xl"[^>]*>Dashboard/.test(html)
+    && /class="menu-item-text\s*"[^>]*>Charts/.test(html)
+  ));
+  const instanceStyleUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource || !instanceStyleUndone.canRedo) {
+    throw new Error("TailAdmin instance style Undo did not restore the exact source.");
+  }
+  const instanceStyleRedone = await requestJson("/api/redo", { method: "POST", body: "{}" });
+  if (!(await readFile(sourcePath, "utf8")).includes("new WeakMap<object, string>") || !instanceStyleRedone.canUndo) {
+    throw new Error("TailAdmin instance style Redo did not replay the exact override.");
+  }
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource) {
+    throw new Error("TailAdmin instance style cleanup did not restore the regression copy.");
+  }
+  const refreshedAfterInstanceStyle = await requestJson("/api/state");
+  target = refreshedAfterInstanceStyle.model.elements.find((element) => element.id === target.id);
+  if (!target) throw new Error("TailAdmin instance style cleanup lost the stable target identity.");
+
+  const recentOrderName = refreshedAfterInstanceStyle.model.elements.find((element) => (
+    element.sourcePath.endsWith("/RecentOrders.tsx")
+    && element.tag === "p"
+    && element.textDataBinding?.propertyName === "name"
+  ));
+  if (
+    !recentOrderName?.repeatStyleBinding
+    || recentOrderName.repeatStyleBinding.repeatRootElementId !== recentOrderName.id
+    || recentOrderName.repeatStyleBinding.candidateCount !== 5
+  ) {
+    throw new Error("TailAdmin component repeat root did not expose the product-name instance style target.");
+  }
+  const recentOrderSourcePath = resolve(tempRoot, recentOrderName.sourcePath);
+  const recentOrderOriginalSource = await readFile(recentOrderSourcePath, "utf8");
+  const recentOrderStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: recentOrderName.sourceHash,
+      mappingRevision: recentOrderName.mappingRevision,
+      locatorFingerprint: recentOrderName.locatorFingerprint,
+      elementId: recentOrderName.id,
+      property: "fontSize",
+      runtimeValue: "Apple Watch Ultra",
+      runtimeInstancePath: [{
+        elementId: recentOrderName.repeatStyleBinding.repeatRootElementId,
+        instanceIndex: 1,
+        instanceCount: 5,
+        runtimeValue: "Apple Watch Ultra",
+      }],
+      value: 18,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  const recentOrderWrittenSource = await readFile(recentOrderSourcePath, "utf8");
+  if (
+    !recentOrderWrittenSource.includes('new WeakMap<object, string>([[tableData[1], "text-lg"]])')
+    || !recentOrderWrittenSource.includes('.get(product) ?? ""')
+    || recentOrderStyle.changes[0]?.instanceOverride?.candidateIndex !== 1
+  ) {
+    throw new Error("TailAdmin component repeat root did not generate the Apple Watch-only source override.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /class="[^"]*text-lg[^"]*"[^>]*>Apple Watch Ultra<\/p>/.test(html)
+    && !/class="[^"]*text-lg[^"]*"[^>]*>MacBook Pro 13/.test(html)
+  ));
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(recentOrderSourcePath, "utf8") !== recentOrderOriginalSource) {
+    throw new Error("TailAdmin component repeat-root Undo did not restore the exact source.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    !/class="[^"]*text-lg[^"]*"[^>]*>Apple Watch Ultra<\/p>/.test(html)
+  ));
+  const refreshedAfterRecentOrderStyle = await requestJson("/api/state");
+  target = refreshedAfterRecentOrderStyle.model.elements.find((element) => element.id === target.id);
+  if (!target) throw new Error("TailAdmin RecentOrders cleanup lost the sidebar target identity.");
+
+  const marker = "Dashboard VCC Test";
+  const conflict = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: "stale-tailadmin-static-data-hash",
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "textContent",
+      runtimeValue: "Dashboard",
+      runtimeInstancePath: [{
+        elementId: target.textDataBinding.repeatRootElementId,
+        instanceIndex: 0,
+        instanceCount: 9,
+        runtimeValue: "Dashboard",
+      }],
+      value: marker,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  }, 409);
+  if (
+    conflict.code !== "SOURCE_CONFLICT"
+    || conflict.boundaryDecision?.result !== "RETRYABLE_CONFLICT"
+    || conflict.boundaryDecision?.gapFamily !== "transaction-safety"
+  ) {
+    throw new Error("TailAdmin static data WriteTarget did not enforce source-hash conflict protection.");
+  }
+
+  const written = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "textContent",
+      runtimeValue: "Dashboard",
+      runtimeInstancePath: [{
+        elementId: target.textDataBinding.repeatRootElementId,
+        instanceIndex: 0,
+        instanceCount: 9,
+        runtimeValue: "Dashboard",
+      }],
+      value: marker,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  const writtenSource = await readFile(sourcePath, "utf8");
+  const writtenTarget = written.model.elements.find((element) => element.sourceId.startsWith("src/layout/AppSidebar.tsx:131:"));
+  if (
+    !writtenSource.includes(`name: "${marker}"`)
+    || written.changes[0]?.beforeToken !== "Dashboard"
+    || written.changes[0]?.afterToken !== marker
+    || written.changes[0]?.repeatTarget?.candidateIndex !== 0
+    || writtenTarget?.locatorFingerprint !== target.locatorFingerprint
+  ) {
+    throw new Error("TailAdmin static data Commit, Diff, or stable locator validation failed.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => html.includes(marker));
+
+  const undone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource || !undone.canRedo) {
+    throw new Error("TailAdmin static data Undo did not restore the exact source.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => !html.includes(marker));
+
+  const redone = await requestJson("/api/redo", { method: "POST", body: "{}" });
+  if (!(await readFile(sourcePath, "utf8")).includes(marker) || !redone.canUndo) {
+    throw new Error("TailAdmin static data Redo did not replay the source transaction.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => html.includes(marker));
+
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource) {
+    throw new Error("TailAdmin cleanup Undo did not restore the temporary regression copy.");
+  }
+
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    project: "tailadmin-nextjs",
+    framework: initial.project.framework,
+    target: {
+      sourcePath: target.sourcePath,
+      sourceId: target.sourceId,
+      locatorFingerprint: target.locatorFingerprint,
+      sourceAdapter: target.writeTargets.textContent.sourceAdapter,
+      beforeText: "Dashboard",
+      afterText: marker,
+    },
+    checks: [
+      "tailadmin-next16-real-runtime",
+      "tailadmin-expression-free-template-classname",
+      "tailadmin-repeated-instance-runtime-value",
+      "tailadmin-repeat-root-instance-path",
+      "tailadmin-component-children-callsite-provenance",
+      "tailadmin-component-callsite-instance-override",
+      "tailadmin-component-forwarding-atomic-transaction",
+      "tailadmin-component-sibling-unchanged",
+      "tailadmin-component-instance-undo-redo",
+      "tailadmin-chart-series-local-array-provenance",
+      "tailadmin-chart-options-local-object-provenance",
+      "tailadmin-static-array-field-writeback",
+      "tailadmin-selected-instance-style-override",
+      "tailadmin-sibling-instance-unchanged",
+      "tailadmin-component-repeat-root-instance-style-hmr",
+      "tailadmin-recent-orders-sibling-unchanged",
+      "tailadmin-instance-style-refresh-persistence",
+      "tailadmin-instance-style-undo-redo",
+      "tailadmin-source-hash-conflict",
+      "tailadmin-commit-diff-hmr",
+      "tailadmin-stable-locator",
+      "tailadmin-undo-redo",
+    ],
+  }, null, 2)}\n`);
+} finally {
+  if (runtime) await runtime.close();
+  await rm(tempRoot, { recursive: true, force: true });
+}

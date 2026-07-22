@@ -1,0 +1,62 @@
+{
+  "name": "visual-code-canvas",
+  "version": "0.1.0+codex.20260721194500",
+  "description": "Edit the selected live React instance directly while keeping source ownership and execution routing internal.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Visual Code Canvas",
+    "shortDescription": "Select a live element and edit the current instance directly.",
+    "longDescription": "Visual Code Canvas starts a fullscreen project-local canvas in Codex's in-app Browser and renders the same Next.js or Vite source across five responsive frames. Ordinary editing is selected-instance-first: source ownership, coupling, responsive routing, and deterministic-versus-Codex execution stay internal. Property inputs preview immediately and commit automatically on blur. RepeatInstanceIdentity v1 preserves the exact runtime target, while InstanceOverrideTarget v1 isolates supported local-list and shared-component callsite edits from sibling instances. Required component forwarding and callsite edits commit as one atomic transaction. Every successful source write retains mapping revision, source hash, HMR, Diff, Undo, Redo, and conflict protection.",
+    "developerName": "Local developer",
+    "category": "Productivity",
+    "capabilities": [
+      "Fullscreen in-app Browser canvas",
+      "Responsive viewport frames",
+      "Managed Next.js and Vite dev-server preview",
+      "Source-service offline write protection and project-aware reconnect",
+      "Stale runtime health check and launcher self-healing",
+      "Manual live-project route frames",
+      "Temporary shadow-workspace source instrumentation",
+      "Live DOM-to-JSX/TSX source mapping",
+      "AuthorNodeIdentity v2 for distinct authored JSX nodes",
+      "RepeatInstanceIdentity v1 with exact runtime paths",
+      "Selected-instance-first Inspector without technical routing choices",
+      "Automatic property commit on input blur",
+      "InstanceOverrideTarget v1 for local static lists",
+      "Component and Fragment repeat-root instance isolation",
+      "Shared Fixture and Live geometry overlays",
+      "Selection dimensions and focused spacing, gap, and radius ranges",
+      "Figma-compatible Option or Alt distance measurement",
+      "Atomic selected-instance overrides for shared component callsites",
+      "Static JSX text preview and Base-only writeback",
+      "Native-anchor static href preview and Base-only writeback",
+      "Native-anchor static target preview and Base-only writeback with safe _blank enforcement",
+      "Static Tailwind visual-property writeback with conflict protection",
+      "Structured read-only boundaries for dynamic text, href, and target values",
+      "Read-only safety boundary for dynamic and unsupported live styles",
+      "Native frame scrolling with macOS Cmd / Windows Alt canvas zoom",
+      "Cross-frame Space and left-drag canvas panning",
+      "Frame-aware edge resizing",
+      "State-preserving frame resize and elastic frame close",
+      "In-place layout Undo and responsive Fixture synchronization",
+      "Active-frame-only manual refresh",
+      "Interaction and edit modes with native page behavior preservation",
+      "Deepest mapped single-click selection",
+      "Active-frame source layer Navigator and Inspector parent-child context",
+      "Figma-like HSB, HEX, and alpha color editing",
+      "Figma-like two-axis Flex alignment editing",
+      "Figma-like horizontal scrubbing for every numeric input",
+      "One-pixel AST-backed JSX text and Tailwind writeback",
+      "Unified layout and source history",
+      "External source refresh",
+      "Explicit Codex handoff for user-requested structural changes"
+    ],
+    "defaultPrompt": [
+      "Open Visual Code Canvas in the in-app Browser. Verify the ordinary Inspector has no source-route or scope choices, then confirm one selected static-list instance can change text and style without changing a sibling instance; verify HMR, Diff, Undo, Redo, Hash, mapping revision, and conflict protection."
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}

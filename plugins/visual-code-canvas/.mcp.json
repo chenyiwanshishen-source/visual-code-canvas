@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "visual_code_canvas_mcp": {
+      "title": "Visual Code Canvas MCP",
+      "description": "Render the M0 validation widget and test widget-to-server communication.",
+      "command": "node",
+      "args": [
+        "./mcp/server.mjs"
+      ],
+      "cwd": "."
+    }
+  }
+}

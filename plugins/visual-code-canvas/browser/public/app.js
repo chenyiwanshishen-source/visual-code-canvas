@@ -1,0 +1,3648 @@
+import { normalizeCssColorToHex } from "./color-utils.js";
+
+const elements = {
+  canvasViewport: document.getElementById("canvasViewport"),
+  canvasWorld: document.getElementById("canvasWorld"),
+  projectButton: document.getElementById("projectButton"),
+  projectName: document.getElementById("projectName"),
+  activeRoute: document.getElementById("activeRoute"),
+  routeBackButton: document.getElementById("routeBackButton"),
+  routeForwardButton: document.getElementById("routeForwardButton"),
+  projectPopover: document.getElementById("projectPopover"),
+  projectPopoverName: document.getElementById("projectPopoverName"),
+  projectPath: document.getElementById("projectPath"),
+  projectRuntimeStatus: document.getElementById("projectRuntimeStatus"),
+  pageList: document.getElementById("pageList"),
+  projectPathInput: document.getElementById("projectPathInput"),
+  importProjectButton: document.getElementById("importProjectButton"),
+  pickProjectButton: document.getElementById("pickProjectButton"),
+  connectionStatus: document.getElementById("connectionStatus"),
+  reconnectSourceButton: document.getElementById("reconnectSourceButton"),
+  layerPanel: document.getElementById("layerPanel"),
+  collapseLayerPanelButton: document.getElementById("collapseLayerPanelButton"),
+  navigatorPagesTab: document.getElementById("navigatorPagesTab"),
+  navigatorLayersTab: document.getElementById("navigatorLayersTab"),
+  navigatorPagesPanel: document.getElementById("navigatorPagesPanel"),
+  navigatorLayersPanel: document.getElementById("navigatorLayersPanel"),
+  navigatorPageList: document.getElementById("navigatorPageList"),
+  layerFrameLabel: document.getElementById("layerFrameLabel"),
+  layerTree: document.getElementById("layerTree"),
+  inspectorPanel: document.getElementById("inspectorPanel"),
+  inspectorDragHandle: document.getElementById("inspectorDragHandle"),
+  collapseInspectorButton: document.getElementById("collapseInspectorButton"),
+  selectionTitle: document.getElementById("selectionTitle"),
+  selectionBreadcrumbs: document.getElementById("selectionBreadcrumbs"),
+  localHierarchySection: document.getElementById("localHierarchySection"),
+  localHierarchy: document.getElementById("localHierarchy"),
+  activeFrameLabel: document.getElementById("activeFrameLabel"),
+  sourceLocation: document.getElementById("sourceLocation"),
+  layoutMode: document.getElementById("layoutMode"),
+  breakpointScope: document.getElementById("breakpointScope"),
+  codeScope: document.getElementById("codeScope"),
+  impactLabel: document.getElementById("impactLabel"),
+  scopeHint: document.getElementById("scopeHint"),
+  selectionDepth: document.getElementById("selectionDepth"),
+  propertyList: document.getElementById("propertyList"),
+  writeStatus: document.getElementById("writeStatus"),
+  changeDiff: document.getElementById("changeDiff"),
+  revisionLabel: document.getElementById("revisionLabel"),
+  sourceCode: document.getElementById("sourceCode"),
+  addPageButton: document.getElementById("addPageButton"),
+  addFrameButton: document.getElementById("addFrameButton"),
+  refreshButton: document.getElementById("refreshButton"),
+  undoButton: document.getElementById("undoButton"),
+  redoButton: document.getElementById("redoButton"),
+  zoomOutButton: document.getElementById("zoomOutButton"),
+  zoomLabel: document.getElementById("zoomLabel"),
+  zoomInButton: document.getElementById("zoomInButton"),
+  fitButton: document.getElementById("fitButton"),
+  annotationButton: document.getElementById("annotationButton"),
+  addFramePopover: document.getElementById("addFramePopover"),
+  customFrameWidth: document.getElementById("customFrameWidth"),
+  customFrameHeight: document.getElementById("customFrameHeight"),
+  addCustomFrameButton: document.getElementById("addCustomFrameButton"),
+  addPagePopover: document.getElementById("addPagePopover"),
+  pageRouteInput: document.getElementById("pageRouteInput"),
+  duplicatePageButton: document.getElementById("duplicatePageButton"),
+  createPageButton: document.getElementById("createPageButton"),
+  openHandoffButton: document.getElementById("openHandoffButton"),
+  handoffDialog: document.getElementById("handoffDialog"),
+  handoffAnnotation: document.getElementById("handoffAnnotation"),
+  handoffPreview: document.getElementById("handoffPreview"),
+  prepareHandoffButton: document.getElementById("prepareHandoffButton"),
+  colorPickerPopover: document.getElementById("colorPickerPopover"),
+  colorPickerCloseButton: document.getElementById("colorPickerCloseButton"),
+  colorPickerCurrentSwatch: document.getElementById("colorPickerCurrentSwatch"),
+  colorPickerValue: document.getElementById("colorPickerValue"),
+  iroColorPicker: document.getElementById("iroColorPicker"),
+  colorFormat: document.getElementById("colorFormat"),
+  colorHue: document.getElementById("colorHue"),
+  colorSaturation: document.getElementById("colorSaturation"),
+  colorBrightness: document.getElementById("colorBrightness"),
+  colorAlpha: document.getElementById("colorAlpha"),
+  colorHexInput: document.getElementById("colorHexInput"),
+  colorApplyButton: document.getElementById("colorApplyButton"),
+  colorSwatches: document.getElementById("colorSwatches"),
+  toast: document.getElementById("toast"),
+};
+
+const canvas = {
+  server: null,
+  transform: { x: 80, y: 110, scale: 0.5 },
+  activeTool: "select",
+  interactionMode: "edit",
+  pageGroups: [],
+  activePageGroupId: null,
+  activeFrameId: null,
+  selection: null,
+  frameCounter: 0,
+  pageCounter: 0,
+  panning: null,
+  spacePressed: false,
+  eventSource: null,
+  connection: {
+    status: "connecting",
+    retryTimer: null,
+    retrying: false,
+  },
+  transformFrame: null,
+  interactionCount: 0,
+  frameTrees: new Map(),
+  expandedLayers: new Set(),
+  expandedPageRoutes: new Set(["/"]),
+  expandedPageRouteContext: "",
+  layerPanelCollapsed: false,
+  navigatorTab: "pages",
+  history: { undo: [], redo: [] },
+  colorPicker: {
+    instance: null,
+    trigger: null,
+    elementId: null,
+    property: null,
+    committedValue: null,
+    previewValue: null,
+    committing: false,
+  },
+};
+
+const FRAME_PRESETS = {
+  mobile: { label: "Mobile", width: 375, height: 812 },
+  tablet: { label: "Tablet", width: 768, height: 1024 },
+  desktop1024: { label: "Desktop 1024", width: 1024, height: 768 },
+  desktop: { label: "Desktop 1440", width: 1440, height: 900 },
+  wide: { label: "Wide 1920", width: 1920, height: 1080 },
+};
+
+const FRAME_RESIZE_STEP = 1;
+const SOURCE_RECONNECT_DELAY_MS = 1_200;
+const SOURCE_SERVICE_OFFLINE_MESSAGE = "源码服务已断开，已停止写入并正在重连";
+const PREVIEW_STYLE_PROPERTIES = new Set([
+  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "alignItems", "justifyContent",
+  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "marginTop", "marginRight", "marginBottom", "marginLeft",
+  "rowGap", "columnGap",
+]);
+const BOUNDARY_RESULT_LABELS = {
+  DIRECT: "可编辑",
+  RETRYABLE_CONFLICT: "请重试",
+  MODE_REQUIRED: "需要明确模式",
+  UNSUPPORTED: "暂未支持",
+  SAFETY_BLOCKED: "禁止写入",
+};
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function clampNumericInputValue(input, value) {
+  const minimum = input.min === "" ? Number.NEGATIVE_INFINITY : Number(input.min);
+  const maximum = input.max === "" ? Number.POSITIVE_INFINITY : Number(input.max);
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function numericInputStep(input) {
+  const step = Number(input.step);
+  return Number.isFinite(step) && step > 0 ? step : 1;
+}
+
+function formatNumericInputValue(value, step) {
+  const stepText = String(step);
+  const decimals = stepText.includes(".") ? stepText.split(".")[1].length : 0;
+  return decimals > 0 ? value.toFixed(Math.min(decimals, 6)) : String(Math.round(value));
+}
+
+function bindNumericScrub(input, extraSurfaces = []) {
+  if (!input || input.dataset.scrubBound === "true") return;
+  input.dataset.scrubBound = "true";
+  input.classList.add("scrubbable-number");
+  input.title ||= "按住左右拖动调整；单击后可直接输入";
+
+  let scrub = null;
+  let suppressClick = false;
+  const surfaces = [...new Set([input, ...extraSurfaces.filter(Boolean)])]
+    .filter((surface) => surface === input || !surface.contains(input));
+
+  const clearGlobalListeners = () => {
+    removeEventListener("pointermove", onPointerMove);
+    removeEventListener("pointerup", onPointerUp);
+    removeEventListener("pointercancel", onPointerCancel);
+    removeEventListener("blur", onWindowBlur);
+  };
+
+  const finishScrub = (event, cancelled = false) => {
+    if (!scrub) return;
+    const { surface, pointerId, startValue, dragged } = scrub;
+    if (event?.pointerId != null && event.pointerId !== pointerId) return;
+
+    if (cancelled && dragged) {
+      input.value = formatNumericInputValue(startValue, numericInputStep(input));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (surface.hasPointerCapture?.(pointerId)) surface.releasePointerCapture(pointerId);
+    clearGlobalListeners();
+    scrub = null;
+    delete input.dataset.scrubbing;
+    delete document.body.dataset.scrubbing;
+    setGeometryPropertyInSelection(null);
+
+    if (dragged && !cancelled) {
+      suppressClick = true;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (!dragged && !cancelled) {
+      input.dataset.textEditing = "true";
+      input.focus();
+      if (surface !== input) input.select();
+    }
+  };
+
+  function onPointerMove(event) {
+    if (!scrub || event.pointerId !== scrub.pointerId) return;
+    const delta = event.clientX - scrub.startX;
+    if (!scrub.dragged && Math.abs(delta) < 3) return;
+    if (!scrub.dragged) {
+      scrub.dragged = true;
+      input.dataset.scrubbing = "true";
+      document.body.dataset.scrubbing = "true";
+      delete input.dataset.textEditing;
+    }
+    event.preventDefault();
+    const step = numericInputStep(input);
+    const multiplier = event.shiftKey ? 10 : 1;
+    let originValue = scrub.startValue;
+    let dragDistance = Math.round(delta);
+    if (input.dataset.property === "borderRadius" && scrub.startValue >= 9999 && delta < 0) {
+      originValue = 25;
+      dragDistance = -Math.max(1, Math.round(Math.abs(delta)) - 2);
+    }
+    const nextValue = clampNumericInputValue(
+      input,
+      originValue + dragDistance * step * multiplier,
+    );
+    input.value = formatNumericInputValue(nextValue, step);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function onPointerUp(event) {
+    finishScrub(event, false);
+  }
+
+  function onPointerCancel(event) {
+    finishScrub(event, true);
+  }
+
+  function onWindowBlur() {
+    finishScrub(null, true);
+  }
+
+  const startScrub = (surface, event) => {
+    if (event.button !== 0 || event.isPrimary === false || input.disabled || scrub) return;
+    const startValue = Number(input.value);
+    if (!Number.isFinite(startValue)) return;
+    setGeometryPropertyInSelection(input.dataset.property || null);
+    scrub = {
+      surface,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startValue,
+      dragged: false,
+    };
+    surface.setPointerCapture?.(event.pointerId);
+    addEventListener("pointermove", onPointerMove, { passive: false });
+    addEventListener("pointerup", onPointerUp);
+    addEventListener("pointercancel", onPointerCancel);
+    addEventListener("blur", onWindowBlur);
+    if (surface !== input) event.preventDefault();
+  };
+
+  for (const surface of surfaces) {
+    surface.classList.add("numeric-scrub-surface");
+    surface.title ||= input.title;
+    surface.addEventListener("pointerdown", (event) => startScrub(surface, event));
+    surface.addEventListener("click", (event) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+
+  input.addEventListener("keydown", (event) => {
+    input.dataset.textEditing = "true";
+    if (input.dataset.property === "borderRadius" && Number(input.value) >= 9999 && event.key === "ArrowDown") {
+      event.preventDefault();
+      input.value = "24";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  });
+  input.addEventListener("blur", () => {
+    delete input.dataset.textEditing;
+  });
+}
+
+function normalizeHexInput(value) {
+  const input = String(value ?? "").trim();
+  return normalizeCssColorToHex(input.startsWith("#") ? input : `#${input}`);
+}
+
+function normalizeColorInput(value) {
+  return normalizeCssColorToHex(value) || normalizeHexInput(value);
+}
+
+function colorValueFromIro(color) {
+  return color.alpha < 0.999 ? color.hex8String.toLowerCase() : color.hexString.toLowerCase();
+}
+
+function syncColorPickerFields(color) {
+  const value = colorValueFromIro(color);
+  const hsv = color.hsv;
+  canvas.colorPicker.previewValue = value;
+  elements.colorPickerValue.textContent = value.toUpperCase();
+  elements.colorPickerCurrentSwatch.style.setProperty("--swatch-color", value);
+  elements.colorHexInput.value = value.slice(1).toUpperCase();
+  elements.colorHue.value = String(Math.round(hsv.h));
+  elements.colorSaturation.value = String(Math.round(hsv.s));
+  elements.colorBrightness.value = String(Math.round(hsv.v));
+  elements.colorAlpha.value = String(Math.round(color.alpha * 100));
+  if (canvas.colorPicker.trigger) {
+    canvas.colorPicker.trigger.dataset.colorValue = value;
+    canvas.colorPicker.trigger.querySelector(".color-trigger-swatch")?.style.setProperty("--swatch-color", value);
+    const code = canvas.colorPicker.trigger.querySelector("code");
+    if (code) code.textContent = value;
+  }
+}
+
+function setIroColor(value) {
+  const normalized = normalizeColorInput(value);
+  if (!normalized) throw new Error("请输入有效的 CSS 或 HEX 颜色。");
+  if (normalized.length === 9) canvas.colorPicker.instance.color.hex8String = normalized;
+  else canvas.colorPicker.instance.color.hexString = normalized;
+  syncColorPickerFields(canvas.colorPicker.instance.color);
+  return colorValueFromIro(canvas.colorPicker.instance.color);
+}
+
+function positionColorPicker() {
+  const trigger = canvas.colorPicker.trigger;
+  if (!trigger || elements.colorPickerPopover.hidden) return;
+  const rect = trigger.getBoundingClientRect();
+  const pickerWidth = elements.colorPickerPopover.offsetWidth;
+  const pickerHeight = elements.colorPickerPopover.offsetHeight;
+  const leftCandidate = rect.left - pickerWidth - 10;
+  const rightCandidate = rect.right + 10;
+  const left = leftCandidate >= 10
+    ? leftCandidate
+    : Math.min(innerWidth - pickerWidth - 10, rightCandidate);
+  const top = Math.max(10, Math.min(innerHeight - pickerHeight - 10, rect.top - 10));
+  elements.colorPickerPopover.style.left = `${Math.round(left)}px`;
+  elements.colorPickerPopover.style.top = `${Math.round(top)}px`;
+}
+
+function closeColorPicker() {
+  elements.colorPickerPopover.hidden = true;
+  canvas.colorPicker.trigger = null;
+  canvas.colorPicker.elementId = null;
+  canvas.colorPicker.property = null;
+  canvas.colorPicker.committedValue = null;
+  canvas.colorPicker.previewValue = null;
+}
+
+async function commitColorValue(value = canvas.colorPicker.previewValue) {
+  const state = canvas.colorPicker;
+  if (!state.elementId || !state.property || state.committing) return;
+  const normalized = normalizeColorInput(value);
+  if (!normalized) throw new Error("请输入有效的 CSS 或 HEX 颜色。");
+  const finalValue = setIroColor(normalized);
+  if (finalValue === state.committedValue) return;
+  state.committing = true;
+  try {
+    await applyProperty(state.property, finalValue, { keepColorPicker: true });
+    state.committedValue = finalValue;
+  } finally {
+    state.committing = false;
+  }
+}
+
+function ensureColorPicker() {
+  if (canvas.colorPicker.instance) return canvas.colorPicker.instance;
+  if (!window.iro?.ColorPicker) throw new Error("颜色编辑器内核没有加载，请刷新页面后重试。");
+  const instance = new window.iro.ColorPicker(elements.iroColorPicker, {
+    width: 228,
+    color: "#ffffff",
+    padding: 0,
+    margin: 8,
+    sliderSize: 14,
+    handleRadius: 6,
+    borderWidth: 1,
+    borderColor: "#f7f7f7",
+    layout: [
+      { component: window.iro.ui.Box, options: { boxHeight: 156 } },
+      { component: window.iro.ui.Slider, options: { sliderType: "hue" } },
+      { component: window.iro.ui.Slider, options: { sliderType: "alpha" } },
+    ],
+  });
+  instance.on("color:change", (color) => syncColorPickerFields(color));
+  instance.on("input:end", (color) => {
+    commitColorValue(colorValueFromIro(color)).catch(handleActionError);
+  });
+  canvas.colorPicker.instance = instance;
+  return instance;
+}
+
+function renderColorSwatches() {
+  const colors = canvas.server?.styleDefinitions?.backgroundColor?.allowedValues || [];
+  elements.colorSwatches.innerHTML = colors.map((color) => `
+    <button class="color-swatch-button" type="button" data-color-swatch="${escapeHtml(color)}" style="--swatch-color:${escapeHtml(color)}" aria-label="使用颜色 ${escapeHtml(color)}"></button>
+  `).join("");
+  for (const button of elements.colorSwatches.querySelectorAll("[data-color-swatch]")) {
+    button.addEventListener("click", () => {
+      const value = setIroColor(button.dataset.colorSwatch);
+      commitColorValue(value).catch(handleActionError);
+    });
+  }
+}
+
+function openColorPicker(trigger) {
+  const element = elementForSelection();
+  if (!element || elements.codeScope.value !== "instance") return;
+  ensureColorPicker();
+  canvas.colorPicker.trigger = trigger;
+  canvas.colorPicker.elementId = element.id;
+  canvas.colorPicker.property = trigger.dataset.colorProperty;
+  const normalized = normalizeColorInput(trigger.dataset.colorValue);
+  if (!normalized) throw new Error("当前颜色无法转换为可编辑格式。");
+  canvas.colorPicker.committedValue = normalized;
+  setIroColor(normalized);
+  renderColorSwatches();
+  elements.colorPickerPopover.hidden = false;
+  requestAnimationFrame(positionColorPicker);
+}
+
+function previewColorChannels() {
+  const instance = ensureColorPicker();
+  const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, Number(value)));
+  instance.color.hsva = {
+    h: clamp(elements.colorHue.value, 0, 360),
+    s: clamp(elements.colorSaturation.value, 0, 100),
+    v: clamp(elements.colorBrightness.value, 0, 100),
+    a: clamp(elements.colorAlpha.value, 0, 100) / 100,
+  };
+  return colorValueFromIro(instance.color);
+}
+
+function commitColorChannels() {
+  commitColorValue(previewColorChannels()).catch(handleActionError);
+}
+
+async function requestJson(path, options) {
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers || {}),
+      },
+    });
+  } catch (cause) {
+    const error = new Error(SOURCE_SERVICE_OFFLINE_MESSAGE);
+    error.code = "SOURCE_SERVICE_OFFLINE";
+    error.cause = cause;
+    markSourceServiceOffline();
+    throw error;
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch (cause) {
+    const error = new Error("源码服务返回了无法识别的响应，已停止写入并正在重连");
+    error.code = "SOURCE_SERVICE_OFFLINE";
+    error.cause = cause;
+    markSourceServiceOffline();
+    throw error;
+  }
+  if (!response.ok || payload.ok === false) {
+    const error = new Error(payload.error || `请求失败：${response.status}`);
+    error.code = payload.code;
+    error.status = response.status;
+    throw error;
+  }
+  markSourceServiceOnline();
+  return payload;
+}
+
+function sourceServiceOnline() {
+  return canvas.connection.status === "online";
+}
+
+function updateSourceServiceControls() {
+  const online = sourceServiceOnline();
+  elements.reconnectSourceButton.hidden = online;
+  elements.reconnectSourceButton.disabled = canvas.connection.retrying;
+  elements.importProjectButton.disabled = !online;
+  elements.pickProjectButton.disabled = !online;
+  if (canvas.server) {
+    renderInspector();
+    updateHistoryButtons();
+  }
+}
+
+function setSourceServiceStatus(status) {
+  const previous = canvas.connection.status;
+  canvas.connection.status = status;
+  document.body.dataset.sourceService = status;
+  if (status === "online") {
+    clearTimeout(canvas.connection.retryTimer);
+    canvas.connection.retryTimer = null;
+    if (previous !== "online") elements.connectionStatus.textContent = "源码服务已恢复";
+  } else if (status === "offline") {
+    elements.connectionStatus.textContent = SOURCE_SERVICE_OFFLINE_MESSAGE;
+    elements.writeStatus.textContent = "源码写入已暂停；恢复连接前不会提交任何修改";
+  } else {
+    elements.connectionStatus.textContent = "正在连接源码服务";
+  }
+  if (previous !== status) updateSourceServiceControls();
+}
+
+function markSourceServiceOnline() {
+  setSourceServiceStatus("online");
+}
+
+function markSourceServiceOffline() {
+  setSourceServiceStatus("offline");
+  scheduleSourceReconnect();
+}
+
+function scheduleSourceReconnect() {
+  if (canvas.connection.retryTimer || canvas.connection.retrying || sourceServiceOnline()) return;
+  canvas.connection.retryTimer = setTimeout(() => {
+    canvas.connection.retryTimer = null;
+    reconnectSourceService().catch(() => {});
+  }, SOURCE_RECONNECT_DELAY_MS);
+}
+
+function requestedProjectPath() {
+  return new URL(location.href).searchParams.get("project")?.trim() || "";
+}
+
+function rememberProjectInUrl(projectPath) {
+  if (!projectPath) return;
+  const url = new URL(location.href);
+  if (url.searchParams.get("project") === projectPath) return;
+  url.searchParams.set("project", projectPath);
+  history.replaceState(null, "", url);
+}
+
+async function reconnectSourceService({ manual = false } = {}) {
+  if (canvas.connection.retrying) return false;
+  canvas.connection.retrying = true;
+  elements.reconnectSourceButton.disabled = true;
+  elements.connectionStatus.textContent = manual ? "正在重新连接源码服务…" : "源码服务已断开，正在重连…";
+  try {
+    await loadServerState({ preserveLayout: true, restoreRequestedProject: true });
+    markSourceServiceOnline();
+    elements.connectionStatus.textContent = canvas.server.project.mode === "live"
+      ? "真实项目已恢复 · 源码映射就绪"
+      : "源码服务已恢复";
+    elements.writeStatus.textContent = "源码服务已恢复，可以继续写入";
+    toast("源码服务已恢复");
+    return true;
+  } catch {
+    markSourceServiceOffline();
+    return false;
+  } finally {
+    canvas.connection.retrying = false;
+    elements.reconnectSourceButton.disabled = false;
+    if (!sourceServiceOnline()) scheduleSourceReconnect();
+  }
+}
+
+function toast(message) {
+  elements.toast.textContent = message;
+  elements.toast.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => {
+    elements.toast.hidden = true;
+  }, 2200);
+}
+
+function currentGroup() {
+  return canvas.pageGroups.find((group) => group.id === canvas.activePageGroupId) || canvas.pageGroups[0] || null;
+}
+
+function allFrames() {
+  return canvas.pageGroups.flatMap((group) => group.frames.map((frame) => ({ group, frame })));
+}
+
+function currentFrameEntry() {
+  return allFrames().find(({ frame }) => frame.id === canvas.activeFrameId) || allFrames()[0] || null;
+}
+
+function displayedFrameRoute(entry = currentFrameEntry()) {
+  if (!entry) return canvas.server?.pages?.[0]?.route || "—";
+  return entry.frame.browsingRoute || entry.group.route;
+}
+
+function normalizeFrameRoute(value) {
+  if (canvas.server?.project?.mode !== "live" || !value) return null;
+  try {
+    const baseUrl = new URL(canvas.server.project.runtime.baseUrl);
+    const url = new URL(String(value), baseUrl);
+    if (url.origin !== baseUrl.origin) return null;
+    url.searchParams.delete("__vcc_frame");
+    return `${url.pathname}${url.search}${url.hash}` || "/";
+  } catch {
+    return null;
+  }
+}
+
+function routeDocumentKey(route) {
+  const normalized = normalizeFrameRoute(route);
+  if (!normalized) return null;
+  const url = new URL(normalized, canvas.server.project.runtime.baseUrl);
+  return `${url.pathname}${url.search}`;
+}
+
+function renderRouteNavigation() {
+  const entry = currentFrameEntry();
+  const liveInteraction = canvas.server?.project?.mode === "live" && canvas.interactionMode === "interact";
+  elements.activeRoute.textContent = displayedFrameRoute(entry);
+  elements.routeBackButton.disabled = !liveInteraction || !entry?.frame.canGoBack;
+  elements.routeForwardButton.disabled = !liveInteraction || !entry?.frame.canGoForward;
+  renderNavigatorPages();
+}
+
+function setNavigatorTab(tab) {
+  canvas.navigatorTab = tab === "layers" ? "layers" : "pages";
+  const pagesActive = canvas.navigatorTab === "pages";
+  elements.navigatorPagesTab.setAttribute("aria-selected", String(pagesActive));
+  elements.navigatorLayersTab.setAttribute("aria-selected", String(!pagesActive));
+  elements.navigatorPagesPanel.hidden = !pagesActive;
+  elements.navigatorLayersPanel.hidden = pagesActive;
+  writeStoredPreference("navigator-tab", canvas.navigatorTab);
+}
+
+function pageMatchesRoute(page, route) {
+  if (!page || !route) return false;
+  if (canvas.server?.project?.mode !== "live") return page.route === route;
+  try {
+    const baseUrl = canvas.server.project.runtime.baseUrl;
+    return new URL(page.route, baseUrl).pathname === new URL(route, baseUrl).pathname;
+  } catch {
+    return false;
+  }
+}
+
+function navigateToDiscoveredPage(page) {
+  if (!page?.navigable) {
+    toast("动态路由需要先在交互模式访问具体地址");
+    return;
+  }
+  const group = currentGroup();
+  if (!group) return;
+  closeColorPicker();
+  canvas.selection = null;
+  canvas.expandedLayers.clear();
+  group.pageId = page.id;
+  group.title = page.title;
+  group.route = page.route;
+  for (const frame of group.frames) {
+    frame.browsingRoute = page.route;
+    frame.canGoBack = false;
+    frame.canGoForward = false;
+    canvas.frameTrees.delete(frame.id);
+  }
+  reconcileCanvasLayout();
+  refreshFrames(group.frames.map((frame) => frame.id));
+  renderRouteNavigation();
+  renderLayerNavigator();
+  renderInspector();
+  toast(`已切换到 ${page.route}`);
+}
+
+function buildNavigatorPageTree(pages) {
+  const rootPage = pages.find((page) => page.route === "/") || null;
+  const root = { route: "/", segment: "/", page: rootPage, children: [] };
+  const nodes = new Map([["/", root]]);
+  for (const page of pages) {
+    if (page.route === "/") continue;
+    const segments = page.route.split("/").filter(Boolean);
+    let parent = root;
+    let route = "";
+    for (const segment of segments) {
+      route += `/${segment}`;
+      let node = nodes.get(route);
+      if (!node) {
+        node = { route, segment, page: null, children: [] };
+        nodes.set(route, node);
+        parent.children.push(node);
+      }
+      parent = node;
+    }
+    parent.page = page;
+  }
+  const sortNodes = (nodesToSort) => {
+    nodesToSort.sort((left, right) => {
+      const leftDynamic = left.page?.navigable === false || left.segment.includes("[");
+      const rightDynamic = right.page?.navigable === false || right.segment.includes("[");
+      if (leftDynamic !== rightDynamic) return leftDynamic ? 1 : -1;
+      return left.segment.localeCompare(right.segment);
+    });
+    for (const node of nodesToSort) sortNodes(node.children);
+  };
+  sortNodes(root.children);
+  return root;
+}
+
+function expandCurrentPageAncestors(route) {
+  if (!route || canvas.server?.project?.mode !== "live") return;
+  try {
+    const pathname = new URL(route, canvas.server.project.runtime.baseUrl).pathname;
+    const segments = pathname.split("/").filter(Boolean);
+    if (segments.length > 0) canvas.expandedPageRoutes.add("/");
+    let parentRoute = "";
+    for (const segment of segments.slice(0, -1)) {
+      parentRoute += `/${segment}`;
+      canvas.expandedPageRoutes.add(parentRoute);
+    }
+  } catch {
+    // Keep the user's current expansion state when the route cannot be parsed.
+  }
+}
+
+function renderNavigatorPageNode(node, depth, currentRoute) {
+  const page = node.page;
+  const hasChildren = node.children.length > 0;
+  const expanded = hasChildren && canvas.expandedPageRoutes.has(node.route);
+  const navigable = Boolean(page) && page.navigable !== false;
+  const current = pageMatchesRoute(page, currentRoute);
+  const label = page?.title || (node.route === "/" ? "项目页面" : node.segment);
+  const kind = !page ? "group" : navigable ? "static" : "dynamic";
+  const kindLabel = !page ? "分组" : navigable ? "页面" : "动态";
+  return `
+    <div class="navigator-page-node" role="treeitem" aria-level="${depth + 1}"${hasChildren ? ` aria-expanded="${expanded}"` : ""}>
+      <div class="navigator-page-item" data-current="${current}" data-kind="${kind}" style="--page-depth:${depth}">
+        <button class="navigator-page-toggle" type="button" data-page-toggle="${escapeHtml(node.route)}" aria-label="${expanded ? "折叠" : "展开"}${escapeHtml(label)}" ${hasChildren ? "" : "disabled"}>${hasChildren ? (expanded ? "⌄" : "›") : "·"}</button>
+        <button class="navigator-page-select" type="button" ${page ? `data-navigator-page-id="${escapeHtml(page.id)}"` : ""} ${navigable ? "" : "disabled"} title="${navigable ? `切换到 ${escapeHtml(page.route)}` : page ? "动态路由模板，需要先访问具体地址" : "路由分组"}">
+          <span class="navigator-page-icon">${node.route === "/" ? "⌂" : hasChildren ? "▾" : "▤"}</span>
+          <span class="navigator-page-copy"><strong>${escapeHtml(label)}</strong><code>${escapeHtml(node.route)}</code></span>
+        </button>
+        <span class="navigator-page-kind" data-kind="${kind}">${kindLabel}</span>
+      </div>
+      ${expanded ? `<div class="navigator-page-children" role="group">${node.children.map((child) => renderNavigatorPageNode(child, depth + 1, currentRoute)).join("")}</div>` : ""}
+    </div>`;
+}
+
+function renderNavigatorPages() {
+  if (!elements.navigatorPageList || !canvas.server) return;
+  const route = displayedFrameRoute();
+  const pages = canvas.server.pages || [];
+  if (route !== canvas.expandedPageRouteContext) {
+    expandCurrentPageAncestors(route);
+    canvas.expandedPageRouteContext = route;
+  }
+  elements.navigatorPageList.innerHTML = pages.length
+    ? renderNavigatorPageNode(buildNavigatorPageTree(pages), 0, route)
+    : '<div class="layer-empty-state">当前项目没有发现可展示的页面。</div>';
+  for (const button of elements.navigatorPageList.querySelectorAll("[data-page-toggle]")) {
+    button.addEventListener("click", () => {
+      const pageRoute = button.dataset.pageToggle;
+      if (canvas.expandedPageRoutes.has(pageRoute)) canvas.expandedPageRoutes.delete(pageRoute);
+      else canvas.expandedPageRoutes.add(pageRoute);
+      renderNavigatorPages();
+    });
+  }
+  for (const button of elements.navigatorPageList.querySelectorAll("[data-navigator-page-id]")) {
+    button.addEventListener("click", () => {
+      const page = pages.find((candidate) => candidate.id === button.dataset.navigatorPageId);
+      navigateToDiscoveredPage(page);
+    });
+  }
+}
+
+function lockFrameRoute(entry, route) {
+  const normalized = normalizeFrameRoute(route);
+  if (!entry || !normalized) return null;
+  const previousRoute = entry.group.route;
+  entry.frame.browsingRoute = normalized;
+  if (normalized === previousRoute) {
+    renderRouteNavigation();
+    return null;
+  }
+
+  const invalidateSelection = routeDocumentKey(previousRoute) !== routeDocumentKey(normalized);
+  closeColorPicker();
+  if (invalidateSelection) {
+    canvas.selection = null;
+    canvas.expandedLayers.clear();
+  }
+  entry.group.route = normalized;
+  for (const frame of entry.group.frames) {
+    frame.browsingRoute = normalized;
+    if (frame.id === entry.frame.id) continue;
+    frame.canGoBack = false;
+    frame.canGoForward = false;
+    canvas.frameTrees.delete(frame.id);
+  }
+  reconcileCanvasLayout();
+  refreshFrames(entry.group.frames.filter((frame) => frame.id !== entry.frame.id).map((frame) => frame.id));
+  renderRouteNavigation();
+  return normalized;
+}
+
+function lockActiveInteractionRoute() {
+  const entry = currentFrameEntry();
+  return lockFrameRoute(entry, entry?.frame.browsingRoute || entry?.group.route);
+}
+
+function navigateActiveFrameHistory(delta) {
+  if (canvas.interactionMode !== "interact" || canvas.server?.project?.mode !== "live") return;
+  const entry = currentFrameEntry();
+  const iframe = entry && elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(entry.frame.id)}"]`);
+  if (!entry || !iframe || ![-1, 1].includes(delta)) return;
+  iframe.contentWindow?.postMessage({
+    type: "vcc:navigate-history",
+    frameId: entry.frame.id,
+    delta,
+  }, "*");
+}
+
+function projectPreferenceKey(name) {
+  const projectPath = canvas.server?.project?.path || "default";
+  return `vcc:${name}:${projectPath}`;
+}
+
+function readStoredPreference(name) {
+  try {
+    return localStorage.getItem(projectPreferenceKey(name));
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPreference(name, value) {
+  try {
+    localStorage.setItem(projectPreferenceKey(name), String(value));
+  } catch {
+    // Canvas preferences are optional when storage is unavailable.
+  }
+}
+
+function restoreProjectPreferences() {
+  const storedMode = readStoredPreference("interaction-mode");
+  canvas.interactionMode = storedMode === "interact" ? "interact" : "edit";
+  setNavigatorTab(readStoredPreference("navigator-tab") === "layers" ? "layers" : "pages");
+  canvas.layerPanelCollapsed = readStoredPreference("layer-panel-collapsed") === "true";
+  elements.layerPanel.classList.toggle("is-collapsed", canvas.layerPanelCollapsed);
+  elements.collapseLayerPanelButton.textContent = canvas.layerPanelCollapsed ? ">" : "−";
+  elements.collapseLayerPanelButton.setAttribute(
+    "aria-label",
+    canvas.layerPanelCollapsed ? "展开导航器" : "折叠导航器",
+  );
+  document.body.dataset.interactionMode = canvas.interactionMode;
+  for (const button of document.querySelectorAll("[data-interaction-mode]")) {
+    const active = button.dataset.interactionMode === canvas.interactionMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function syncInteractionMode() {
+  document.body.dataset.interactionMode = canvas.interactionMode;
+  for (const button of document.querySelectorAll("[data-interaction-mode]")) {
+    const active = button.dataset.interactionMode === canvas.interactionMode;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:set-interaction-mode",
+      frameId: frame.id,
+      mode: canvas.interactionMode,
+    }, "*");
+  }
+}
+
+function setInteractionMode(mode, { announce = true, persist = true } = {}) {
+  const nextMode = mode === "interact" ? "interact" : "edit";
+  if (canvas.interactionMode === nextMode && document.body.dataset.interactionMode === nextMode) return;
+  const lockedRoute = nextMode === "edit" ? lockActiveInteractionRoute() : null;
+  canvas.interactionMode = nextMode;
+  if (nextMode === "interact") closeColorPicker();
+  if (persist) writeStoredPreference("interaction-mode", nextMode);
+  syncInteractionMode();
+  renderInspector();
+  renderLayerNavigator();
+  renderRouteNavigation();
+  elements.writeStatus.textContent = nextMode === "interact"
+    ? "交互模式：页面可正常操作，源码写入关闭"
+    : "编辑模式：单击元素即可选择并检查源码";
+  if (announce) {
+    toast(nextMode === "interact"
+      ? "已切换到交互模式"
+      : lockedRoute ? `已锁定 ${lockedRoute} 并切换到编辑模式` : "已切换到编辑模式");
+  }
+}
+
+function requireEditMode() {
+  if (canvas.interactionMode !== "edit") {
+    throw new Error("当前为交互模式，请先切换到编辑模式。");
+  }
+}
+
+function requireSourceServiceOnline() {
+  if (sourceServiceOnline()) return;
+  markSourceServiceOffline();
+  const error = new Error(SOURCE_SERVICE_OFFLINE_MESSAGE);
+  error.code = "SOURCE_SERVICE_OFFLINE";
+  throw error;
+}
+
+function setInteracting(active) {
+  canvas.interactionCount = Math.max(0, canvas.interactionCount + (active ? 1 : -1));
+  if (canvas.interactionCount > 0) document.body.dataset.interacting = "true";
+  else delete document.body.dataset.interacting;
+}
+
+function resetInteractionState() {
+  canvas.interactionCount = 0;
+  canvas.panning = null;
+  setSpacePanPressed(false);
+  delete elements.canvasViewport.dataset.panning;
+  delete document.body.dataset.interacting;
+}
+
+function clearSelection() {
+  closeColorPicker();
+  canvas.selection = null;
+  renderInspector();
+  renderLayerNavigator();
+  syncFrameSelection();
+}
+
+function scheduleTransform() {
+  if (canvas.transformFrame != null) return;
+  canvas.transformFrame = requestAnimationFrame(() => {
+    canvas.transformFrame = null;
+    applyTransform();
+  });
+}
+
+function setSpacePanPressed(pressed) {
+  canvas.spacePressed = Boolean(pressed);
+  if (canvas.spacePressed) elements.canvasViewport.dataset.spacePan = "true";
+  else delete elements.canvasViewport.dataset.spacePan;
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:set-space-pan",
+      frameId: frame.id,
+      pressed: canvas.spacePressed,
+    }, "*");
+  }
+}
+
+function beginCanvasPan(pointerX, pointerY, { suspendFrames = true } = {}) {
+  if (canvas.panning) return;
+  canvas.panning = {
+    startX: pointerX,
+    startY: pointerY,
+    originX: canvas.transform.x,
+    originY: canvas.transform.y,
+    suspendedFrames: suspendFrames,
+  };
+  elements.canvasViewport.dataset.panning = "true";
+  if (suspendFrames) setInteracting(true);
+}
+
+function updateCanvasPan(pointerX, pointerY) {
+  if (!canvas.panning) return;
+  canvas.transform.x = canvas.panning.originX + pointerX - canvas.panning.startX;
+  canvas.transform.y = canvas.panning.originY + pointerY - canvas.panning.startY;
+  scheduleTransform();
+}
+
+function endCanvasPan() {
+  if (!canvas.panning) return;
+  const suspendedFrames = canvas.panning.suspendedFrames;
+  canvas.panning = null;
+  delete elements.canvasViewport.dataset.panning;
+  if (suspendedFrames) setInteracting(false);
+}
+
+function pointerScreenPoint(event) {
+  return {
+    x: Number.isFinite(event.screenX) ? event.screenX : event.clientX,
+    y: Number.isFinite(event.screenY) ? event.screenY : event.clientY,
+  };
+}
+
+function frameCanvasPoint(frameId, data) {
+  if (Number.isFinite(data.screenX) && Number.isFinite(data.screenY)) {
+    return { x: data.screenX, y: data.screenY };
+  }
+  const entry = allFrames().find(({ frame }) => frame.id === frameId);
+  const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
+  if (!entry || !iframe) return null;
+  const rect = iframe.getBoundingClientRect();
+  return {
+    x: rect.left + (Number(data.clientX) || 0) * (rect.width / entry.frame.width),
+    y: rect.top + (Number(data.clientY) || 0) * (rect.height / entry.frame.height),
+  };
+}
+
+function layoutSnapshot() {
+  return JSON.parse(JSON.stringify({
+    pageGroups: canvas.pageGroups,
+    activePageGroupId: canvas.activePageGroupId,
+    activeFrameId: canvas.activeFrameId,
+    frameCounter: canvas.frameCounter,
+    pageCounter: canvas.pageCounter,
+  }));
+}
+
+function restoreLayout(snapshot) {
+  canvas.pageGroups = snapshot.pageGroups;
+  canvas.activePageGroupId = snapshot.activePageGroupId;
+  canvas.activeFrameId = snapshot.activeFrameId;
+  canvas.frameCounter = snapshot.frameCounter;
+  canvas.pageCounter = snapshot.pageCounter;
+  if (!currentFrameEntry()) {
+    canvas.activePageGroupId = canvas.pageGroups[0]?.id || null;
+    canvas.activeFrameId = canvas.pageGroups[0]?.frames[0]?.id || null;
+  }
+  reconcileCanvasLayout();
+  renderInspector();
+  renderLayerNavigator();
+  renderRouteNavigation();
+}
+
+function updateHistoryButtons() {
+  if (!canvas.server) return;
+  const offline = !sourceServiceOnline();
+  elements.undoButton.disabled = offline || (canvas.history.undo.length === 0 && !canvas.server.canUndo);
+  elements.redoButton.disabled = offline || (canvas.history.redo.length === 0 && !canvas.server.canRedo);
+}
+
+function recordOperation(operation) {
+  canvas.history.undo.push(operation);
+  if (canvas.history.undo.length > 100) canvas.history.undo.shift();
+  canvas.history.redo.length = 0;
+  updateHistoryButtons();
+}
+
+function recordLayoutOperation(before, description) {
+  const after = layoutSnapshot();
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  recordOperation({ kind: "layout", before, after, description });
+}
+
+function recordSourceOperation(state, description) {
+  if (!state.changes?.some((change) => change.changed)) return;
+  const transactionId = state.lastTransaction?.id;
+  if (!transactionId) return;
+  recordOperation({ kind: "source", transactionId, description });
+}
+
+function resetOperationHistory() {
+  canvas.history.undo.length = 0;
+  canvas.history.redo.length = 0;
+  updateHistoryButtons();
+}
+
+function discardSourceOperations() {
+  canvas.history.undo = canvas.history.undo.filter((operation) => operation.kind !== "source");
+  canvas.history.redo = canvas.history.redo.filter((operation) => operation.kind !== "source");
+  updateHistoryButtons();
+}
+
+function activeBreakpoint(width) {
+  let result = canvas.server?.breakpoints?.[0] || { id: "base", label: "Base", minWidth: 0 };
+  for (const breakpoint of canvas.server?.breakpoints || []) {
+    if (breakpoint.minWidth <= width) result = breakpoint;
+  }
+  return result;
+}
+
+function breakpointPreviewWidth(breakpointId) {
+  const breakpoint = canvas.server?.breakpoints?.find((item) => item.id === breakpointId);
+  return breakpoint?.minWidth ?? currentFrameEntry()?.frame.width ?? 0;
+}
+
+function resolvedProperty(element, property, width) {
+  const definition = element?.properties?.[property];
+  if (!definition) return null;
+  let result = null;
+  for (const breakpoint of canvas.server.breakpoints) {
+    if (breakpoint.minWidth > width) break;
+    if (definition.scopes[breakpoint.id]) {
+      result = { breakpoint: breakpoint.id, ...definition.scopes[breakpoint.id] };
+    }
+  }
+  return result;
+}
+
+const PROPERTY_TAILWIND_PATTERNS = {
+  padding: /^p-(?:\d+|\[.+\])$/,
+  borderRadius: /^rounded(?:$|-.+)/,
+  gap: /^gap-(?:\d+|\[.+\])$/,
+  backgroundColor: /^bg-.+/,
+  fontSize: /^text-(?:xs|sm|base|lg|[2-9]?xl|\[.+\])$/,
+  alignItems: /^items-.+/,
+  justifyContent: /^justify-.+/,
+};
+
+function authoredResponsiveResolution(element, property, width) {
+  const pattern = PROPERTY_TAILWIND_PATTERNS[property];
+  if (!pattern) return null;
+  let result = null;
+  for (const breakpoint of canvas.server?.breakpoints || []) {
+    if (breakpoint.id === "base" || breakpoint.minWidth > width) continue;
+    const prefix = `${breakpoint.id}:`;
+    const token = (element.classes || []).find((className) => (
+      className.startsWith(prefix) && pattern.test(className.slice(prefix.length))
+    ));
+    if (token) result = { breakpoint: breakpoint.id, token, rawToken: token.slice(prefix.length), value: null };
+  }
+  return result;
+}
+
+function effectivePropertyResolution(element, property, width) {
+  const resolved = resolvedProperty(element, property, width);
+  const authored = authoredResponsiveResolution(element, property, width);
+  if (!authored) return resolved;
+  const order = new Map((canvas.server?.breakpoints || []).map((item, index) => [item.id, index]));
+  return (order.get(authored.breakpoint) ?? 0) > (order.get(resolved?.breakpoint) ?? -1)
+    ? authored
+    : resolved;
+}
+
+function propertyFrameEffectSummary(element, property, breakpoint) {
+  const frames = currentGroup()?.frames || [];
+  const affectedFrames = frames.filter((frame) => (
+    effectivePropertyResolution(element, property, frame.width)?.breakpoint === breakpoint
+  ));
+  const activeEntry = currentFrameEntry();
+  const activeResolved = activeEntry
+    ? effectivePropertyResolution(element, property, activeEntry.frame.width)
+    : null;
+  return {
+    affectedFrames,
+    activeFrame: activeEntry?.frame || null,
+    activeResolved,
+    activeAffected: Boolean(activeEntry && affectedFrames.some((frame) => frame.id === activeEntry.frame.id)),
+  };
+}
+
+function propertyFrameEffectMessage(element, property, breakpoint) {
+  const effect = propertyFrameEffectSummary(element, property, breakpoint);
+  const affectedLabel = effect.affectedFrames.length
+    ? `生效：${effect.affectedFrames.map((frame) => `${frame.label} ${frame.width}`).join("、")}`
+    : "当前画布没有展示这个断点实际生效的视窗";
+  if (effect.activeAffected || !effect.activeFrame || !effect.activeResolved) return ` · ${affectedLabel}`;
+  return ` · ${affectedLabel}；当前 ${effect.activeFrame.label} 由 ${effect.activeResolved.breakpoint} 样式覆盖`;
+}
+
+function activeFrameBreakpointWarning(element, breakpoint) {
+  const entry = currentFrameEntry();
+  if (!entry || !element) return "";
+  const breakpointOrder = new Map((canvas.server?.breakpoints || []).map((item, index) => [item.id, index]));
+  const selectedOrder = breakpointOrder.get(breakpoint) ?? 0;
+  const editableProperties = canvas.server?.project?.mode === "live"
+    ? element.editableProperties || []
+    : Object.keys(element.properties || {});
+  const overrides = editableProperties.flatMap((property) => {
+    const resolved = effectivePropertyResolution(element, property, entry.frame.width);
+    if (!resolved || (breakpointOrder.get(resolved.breakpoint) ?? 0) <= selectedOrder) return [];
+    return [{
+      label: canvas.server?.styleDefinitions?.[property]?.label || property,
+      breakpoint: resolved.breakpoint,
+    }];
+  });
+  if (!overrides.length) return "";
+  const labels = [...new Set(overrides.map((item) => item.label))].join("、");
+  const overrideBreakpoints = [...new Set(overrides.map((item) => item.breakpoint))].join(" / ");
+  return `当前 ${entry.frame.label} 的${labels}由 ${overrideBreakpoints} 样式覆盖，修改 ${breakpoint} 不会在这个 Frame 显示。`;
+}
+
+function createFrame(preset, x) {
+  canvas.frameCounter += 1;
+  return {
+    id: `frame-${canvas.frameCounter}`,
+    label: preset.label || `Custom ${preset.width}`,
+    width: Number(preset.width),
+    height: Number(preset.height),
+    x,
+    y: 72,
+    refreshKey: Date.now(),
+    browsingRoute: null,
+    canGoBack: false,
+    canGoForward: false,
+  };
+}
+
+function createDefaultGroup(page, y = 120) {
+  canvas.pageCounter += 1;
+  let frameX = 0;
+  const frames = [
+    FRAME_PRESETS.mobile,
+    FRAME_PRESETS.tablet,
+    FRAME_PRESETS.desktop1024,
+    FRAME_PRESETS.desktop,
+    FRAME_PRESETS.wide,
+  ].map((preset) => {
+    const frame = createFrame(preset, frameX);
+    frame.browsingRoute = page.route;
+    frameX += frame.width + 80;
+    return frame;
+  });
+  return {
+    id: `page-group-${canvas.pageCounter}`,
+    pageId: page.id,
+    title: page.title,
+    route: page.route,
+    x: 120,
+    y,
+    frames,
+  };
+}
+
+function initializePageGroups() {
+  const page = canvas.server.pages[0];
+  canvas.expandedPageRoutes = new Set(["/"]);
+  canvas.expandedPageRouteContext = "";
+  canvas.pageGroups = [createDefaultGroup(page)];
+  canvas.activePageGroupId = canvas.pageGroups[0].id;
+  canvas.activeFrameId = canvas.pageGroups[0].frames.at(-1).id;
+}
+
+function previewUrl(group, frame) {
+  if (canvas.server.project.mode === "live") {
+    const url = new URL(group.route, canvas.server.project.runtime.baseUrl);
+    url.searchParams.set("__vcc_frame", frame.id);
+    return url.toString();
+  }
+  const params = new URLSearchParams({
+    route: group.route,
+    frameId: frame.id,
+    width: String(frame.width),
+    v: `${canvas.server.revision}-${frame.refreshKey}`,
+  });
+  return `/preview?${params}`;
+}
+
+function frameBreakpointBuffer(width) {
+  return (canvas.server?.breakpoints || []).some((breakpoint) => (
+    breakpoint.minWidth > 0 && breakpoint.minWidth === Number(width)
+  )) ? 0.5 : 0;
+}
+
+function frameMarkup(group, frame) {
+  return `
+    <section class="responsive-frame" data-frame-id="${escapeHtml(frame.id)}" data-active="${frame.id === canvas.activeFrameId}" style="left:${frame.x}px;top:${frame.y}px;width:${frame.width}px;height:${frame.height}px;--frame-breakpoint-buffer:${frameBreakpointBuffer(frame.width)}px">
+      <div class="frame-label">
+        <strong>${escapeHtml(frame.label)}</strong>
+        <span>${frame.width} × ${frame.height}</span>
+      </div>
+      <button class="frame-close-button" data-frame-close="${escapeHtml(frame.id)}" type="button" aria-label="关闭 ${escapeHtml(frame.label)} 视窗" title="关闭视窗">×</button>
+      <iframe class="frame-viewport" data-frame-iframe="${escapeHtml(frame.id)}" title="${escapeHtml(`${group.title} ${frame.label}`)}" src="${escapeHtml(previewUrl(group, frame))}"></iframe>
+      <button class="frame-resizer-edge frame-resizer-right" data-frame-resizer="${escapeHtml(frame.id)}" data-resize-axis="width" type="button" aria-label="调整 ${escapeHtml(frame.label)} 宽度"></button>
+      <button class="frame-resizer-edge frame-resizer-bottom" data-frame-resizer="${escapeHtml(frame.id)}" data-resize-axis="height" type="button" aria-label="调整 ${escapeHtml(frame.label)} 高度"></button>
+      <button class="frame-resizer frame-resizer-corner" data-frame-resizer="${escapeHtml(frame.id)}" data-resize-axis="both" type="button" aria-label="同时调整 ${escapeHtml(frame.label)} 宽度和高度"></button>
+    </section>
+  `;
+}
+
+function pageGroupMarkup(group) {
+  return `
+    <section class="page-group" data-page-group-id="${escapeHtml(group.id)}" style="left:${group.x}px;top:${group.y}px">
+      <header class="page-group-header">
+        <strong>${escapeHtml(group.title)}</strong>
+        <code>${escapeHtml(group.route)}</code>
+        <button type="button" data-add-frame-for="${escapeHtml(group.id)}" title="添加渲染尺寸">＋</button>
+      </header>
+      ${group.frames.map((frame) => frameMarkup(group, frame)).join("")}
+    </section>
+  `;
+}
+
+function elementFromMarkup(markup) {
+  const template = document.createElement("template");
+  template.innerHTML = markup.trim();
+  return template.content.firstElementChild;
+}
+
+function updateFrameElement(frameElement, group, frame) {
+  frameElement.dataset.active = String(frame.id === canvas.activeFrameId);
+  frameElement.style.left = `${frame.x}px`;
+  frameElement.style.top = `${frame.y}px`;
+  frameElement.style.width = `${frame.width}px`;
+  frameElement.style.height = `${frame.height}px`;
+  frameElement.style.setProperty("--frame-breakpoint-buffer", `${frameBreakpointBuffer(frame.width)}px`);
+  delete frameElement.dataset.closing;
+  frameElement.querySelector(".frame-label strong").textContent = frame.label;
+  frameElement.querySelector(".frame-label span").textContent = `${frame.width} × ${frame.height}`;
+  const closeButton = frameElement.querySelector("[data-frame-close]");
+  closeButton.disabled = false;
+  closeButton.dataset.frameClose = frame.id;
+  closeButton.setAttribute("aria-label", `关闭 ${frame.label} 视窗`);
+  const iframe = frameElement.querySelector("[data-frame-iframe]");
+  iframe.dataset.frameIframe = frame.id;
+  iframe.title = `${group.title} ${frame.label}`;
+  for (const handle of frameElement.querySelectorAll("[data-frame-resizer]")) {
+    handle.dataset.frameResizer = frame.id;
+    const axis = handle.dataset.resizeAxis;
+    const action = axis === "width" ? `调整 ${frame.label} 宽度`
+      : axis === "height" ? `调整 ${frame.label} 高度`
+        : `同时调整 ${frame.label} 宽度和高度`;
+    handle.setAttribute("aria-label", action);
+  }
+}
+
+function bindFrameElement(frameElement) {
+  if (frameElement.dataset.bound === "true") return;
+  frameElement.dataset.bound = "true";
+  frameElement.dataset.instanceId = `frame-dom-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const iframe = frameElement.querySelector("[data-frame-iframe]");
+  iframe.dataset.loadCount ||= "0";
+  iframe.addEventListener("load", () => {
+    iframe.dataset.loadCount = String(Number(iframe.dataset.loadCount || 0) + 1);
+  });
+  frameElement.addEventListener("pointerdown", () => {
+    if (canvas.interactionCount > 0 && !canvas.panning) resetInteractionState();
+    activateFrame(frameElement.dataset.frameId);
+  });
+  for (const handle of frameElement.querySelectorAll("[data-frame-resizer]")) {
+    handle.addEventListener("pointerdown", beginFrameResize);
+  }
+  const closeButton = frameElement.querySelector("[data-frame-close]");
+  closeButton.addEventListener("pointerdown", (event) => event.stopPropagation());
+  closeButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeFrame(closeButton.dataset.frameClose);
+  });
+}
+
+function bindPageGroupElement(groupElement) {
+  for (const frameElement of groupElement.querySelectorAll("[data-frame-id]")) {
+    bindFrameElement(frameElement);
+  }
+  const button = groupElement.querySelector("[data-add-frame-for]");
+  if (!button || button.dataset.bound === "true") return;
+  button.dataset.bound = "true";
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    canvas.activePageGroupId = button.dataset.addFrameFor;
+    togglePopover(elements.addFramePopover, true);
+  });
+}
+
+function renderCanvas() {
+  elements.canvasWorld.innerHTML = canvas.pageGroups.map(pageGroupMarkup).join("");
+  for (const groupElement of elements.canvasWorld.querySelectorAll("[data-page-group-id]")) {
+    bindPageGroupElement(groupElement);
+  }
+  applyTransform();
+  syncFrameSelection();
+}
+
+function reconcileCanvasLayout() {
+  const desiredGroupIds = new Set(canvas.pageGroups.map((group) => group.id));
+  for (const group of canvas.pageGroups) {
+    let groupElement = elements.canvasWorld.querySelector(`[data-page-group-id="${CSS.escape(group.id)}"]`);
+    if (!groupElement) {
+      groupElement = elementFromMarkup(pageGroupMarkup(group));
+      elements.canvasWorld.append(groupElement);
+      bindPageGroupElement(groupElement);
+      continue;
+    }
+    groupElement.style.left = `${group.x}px`;
+    groupElement.style.top = `${group.y}px`;
+    const header = groupElement.querySelector(".page-group-header");
+    header.querySelector("strong").textContent = group.title;
+    header.querySelector("code").textContent = group.route;
+    header.querySelector("[data-add-frame-for]").dataset.addFrameFor = group.id;
+
+    const desiredFrameIds = new Set(group.frames.map((frame) => frame.id));
+    for (const frame of group.frames) {
+      let frameElement = groupElement.querySelector(`[data-frame-id="${CSS.escape(frame.id)}"]`);
+      if (!frameElement) {
+        frameElement = elementFromMarkup(frameMarkup(group, frame));
+        groupElement.append(frameElement);
+        bindFrameElement(frameElement);
+      }
+      updateFrameElement(frameElement, group, frame);
+    }
+    for (const frameElement of groupElement.querySelectorAll("[data-frame-id]")) {
+      if (!desiredFrameIds.has(frameElement.dataset.frameId)) frameElement.remove();
+    }
+  }
+  for (const groupElement of elements.canvasWorld.querySelectorAll("[data-page-group-id]")) {
+    if (!desiredGroupIds.has(groupElement.dataset.pageGroupId)) groupElement.remove();
+  }
+  applyTransform();
+  syncFrameSelection();
+}
+
+function applyTransform() {
+  elements.canvasWorld.style.transform = `translate3d(${canvas.transform.x}px, ${canvas.transform.y}px, 0) scale(${canvas.transform.scale})`;
+  elements.zoomLabel.textContent = `${Math.round(canvas.transform.scale * 100)}%`;
+}
+
+function setScale(nextScale, anchorX = innerWidth / 2, anchorY = innerHeight / 2) {
+  const clamped = Math.min(1.5, Math.max(0.12, nextScale));
+  const worldX = (anchorX - canvas.transform.x) / canvas.transform.scale;
+  const worldY = (anchorY - canvas.transform.y) / canvas.transform.scale;
+  canvas.transform.x = anchorX - worldX * clamped;
+  canvas.transform.y = anchorY - worldY * clamped;
+  canvas.transform.scale = clamped;
+  scheduleTransform();
+}
+
+function zoomFromWheel(deltaY, anchorX, anchorY, deltaMode = 0) {
+  const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? innerHeight : 1;
+  const multiplier = Math.exp(-deltaY * unit * 0.0012);
+  setScale(canvas.transform.scale * multiplier, anchorX, anchorY);
+}
+
+function resizePixel(value, minimum, maximum) {
+  const clamped = Math.max(minimum, Math.min(maximum, value));
+  return Math.round(clamped / FRAME_RESIZE_STEP) * FRAME_RESIZE_STEP;
+}
+
+function fitCanvas() {
+  if (canvas.pageGroups.length === 0) return;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const group of canvas.pageGroups) {
+    for (const frame of group.frames) {
+      minX = Math.min(minX, group.x + frame.x);
+      minY = Math.min(minY, group.y + frame.y - 60);
+      maxX = Math.max(maxX, group.x + frame.x + frame.width);
+      maxY = Math.max(maxY, group.y + frame.y + frame.height);
+    }
+  }
+  const availableWidth = Math.max(520, innerWidth - 110);
+  const availableHeight = Math.max(360, innerHeight - 130);
+  const scale = Math.min(0.72, availableWidth / (maxX - minX), availableHeight / (maxY - minY));
+  canvas.transform.scale = Math.max(0.12, scale);
+  canvas.transform.x = 44 - minX * canvas.transform.scale;
+  canvas.transform.y = 66 - minY * canvas.transform.scale;
+  applyTransform();
+}
+
+function beginFrameResize(event) {
+  event.stopPropagation();
+  event.preventDefault();
+  const frameId = event.currentTarget.dataset.frameResizer;
+  const resizeAxis = event.currentTarget.dataset.resizeAxis || "both";
+  const entry = allFrames().find(({ frame }) => frame.id === frameId);
+  if (!entry) return;
+  activateFrame(frameId);
+  const before = layoutSnapshot();
+  const start = {
+    x: event.clientX,
+    y: event.clientY,
+    width: entry.frame.width,
+    height: entry.frame.height,
+  };
+  const frameElement = elements.canvasWorld.querySelector(`[data-frame-id="${CSS.escape(frameId)}"]`);
+  let pendingSize = null;
+  let resizeFrame = null;
+  setInteracting(true);
+  const flushSize = () => {
+    resizeFrame = null;
+    if (!pendingSize) return;
+    const { width, height } = pendingSize;
+    entry.frame.width = width;
+    entry.frame.height = height;
+    frameElement.style.width = `${width}px`;
+    frameElement.style.height = `${height}px`;
+    frameElement.style.setProperty("--frame-breakpoint-buffer", `${frameBreakpointBuffer(width)}px`);
+    frameElement.querySelector(".frame-label span").textContent = `${width} × ${height}`;
+  };
+  const move = (moveEvent) => {
+    const width = resizeAxis === "height"
+      ? start.width
+      : resizePixel(start.width + (moveEvent.clientX - start.x) / canvas.transform.scale, 280, 1920);
+    const height = resizeAxis === "width"
+      ? start.height
+      : resizePixel(start.height + (moveEvent.clientY - start.y) / canvas.transform.scale, 320, 1600);
+    pendingSize = { width, height };
+    if (resizeFrame == null) resizeFrame = requestAnimationFrame(flushSize);
+  };
+  const up = () => {
+    removeEventListener("pointermove", move);
+    removeEventListener("pointerup", up);
+    removeEventListener("pointercancel", up);
+    if (resizeFrame != null) cancelAnimationFrame(resizeFrame);
+    flushSize();
+    setInteracting(false);
+    entry.frame.label = labelForWidth(entry.frame.width);
+    frameElement.querySelector(".frame-label strong").textContent = entry.frame.label;
+    frameElement.querySelector("[data-frame-close]")?.setAttribute("aria-label", `关闭 ${entry.frame.label} 视窗`);
+    const dimensionLabel = resizeAxis === "width" ? "宽度" : resizeAxis === "height" ? "高度" : "尺寸";
+    recordLayoutOperation(before, `调整 ${entry.frame.label} 视窗${dimensionLabel}`);
+    renderInspector();
+    toast(`视窗已调整为 ${entry.frame.width} × ${entry.frame.height}`);
+  };
+  addEventListener("pointermove", move);
+  addEventListener("pointerup", up, { once: true });
+  addEventListener("pointercancel", up, { once: true });
+}
+
+function labelForWidth(width) {
+  if (width < 640) return "Mobile";
+  if (width < 1024) return "Tablet";
+  if (width < 1280) return "Desktop compact";
+  return "Desktop";
+}
+
+function activateFrame(frameId) {
+  const frameChanged = canvas.activeFrameId !== frameId;
+  canvas.activeFrameId = frameId;
+  const entry = currentFrameEntry();
+  if (entry) canvas.activePageGroupId = entry.group.id;
+  if (entry) renderRouteNavigation();
+  for (const frameElement of elements.canvasWorld.querySelectorAll("[data-frame-id]")) {
+    frameElement.dataset.active = String(frameElement.dataset.frameId === frameId);
+  }
+  renderInspector({ resetBreakpoint: frameChanged && Boolean(canvas.selection) });
+  renderLayerNavigator();
+  syncFrameSelection();
+}
+
+function refreshFrames(frameIds = currentGroup()?.frames.map((frame) => frame.id) || []) {
+  for (const frameId of frameIds) {
+    const entry = allFrames().find(({ frame }) => frame.id === frameId);
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
+    if (!entry || !iframe) continue;
+    canvas.frameTrees.delete(frameId);
+    entry.frame.refreshKey = Date.now() + Math.random();
+    iframe.src = previewUrl(entry.group, entry.frame);
+  }
+  renderLayerNavigator();
+}
+
+function closeFrame(frameId) {
+  const entry = allFrames().find(({ frame }) => frame.id === frameId);
+  const frameElement = elements.canvasWorld.querySelector(`[data-frame-id="${CSS.escape(frameId)}"]`);
+  if (!entry || !frameElement || frameElement.dataset.closing === "true") return;
+  if (entry.group.frames.length <= 1) {
+    toast("每个页面至少保留一个视窗");
+    return;
+  }
+
+  const before = layoutSnapshot();
+  const frameIndex = entry.group.frames.findIndex((frame) => frame.id === frameId);
+  const fallbackFrame = entry.group.frames[frameIndex + 1] || entry.group.frames[frameIndex - 1];
+  const closedActiveFrame = canvas.activeFrameId === frameId;
+  entry.group.frames.splice(frameIndex, 1);
+  canvas.frameTrees.delete(frameId);
+
+  if (canvas.selection?.frameId === frameId) {
+    closeColorPicker();
+    canvas.selection = null;
+  }
+  if (closedActiveFrame && fallbackFrame) {
+    canvas.activePageGroupId = entry.group.id;
+    canvas.activeFrameId = fallbackFrame.id;
+    renderRouteNavigation();
+  }
+
+  recordLayoutOperation(before, `关闭 ${entry.frame.label} 视窗`);
+  frameElement.dataset.closing = "true";
+  frameElement.querySelector("[data-frame-close]")?.setAttribute("disabled", "");
+  for (const candidate of elements.canvasWorld.querySelectorAll("[data-frame-id]")) {
+    candidate.dataset.active = String(candidate.dataset.frameId === canvas.activeFrameId);
+  }
+
+  let finalized = false;
+  const finishClose = () => {
+    if (finalized) return;
+    finalized = true;
+    if (allFrames().some(({ frame }) => frame.id === frameId)) {
+      delete frameElement.dataset.closing;
+      frameElement.querySelector("[data-frame-close]")?.removeAttribute("disabled");
+      return;
+    }
+    frameElement.remove();
+    renderInspector();
+    syncFrameSelection();
+  };
+  frameElement.addEventListener("animationend", finishClose, { once: true });
+  setTimeout(finishClose, 260);
+  toast(`已关闭 ${entry.frame.label} 视窗`);
+}
+
+function syncFrameSelection() {
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:set-interaction-mode",
+      frameId: frame.id,
+      mode: canvas.interactionMode,
+    }, "*");
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:set-selection",
+      frameId: frame.id,
+      elementId: canvas.selection?.frameId === frame.id ? canvas.selection.elementId : null,
+      depth: canvas.selection?.frameId === frame.id ? canvas.selection.depth : 0,
+      instanceIndex: canvas.selection?.frameId === frame.id ? canvas.selection.instanceIndex : null,
+      runtimeId: canvas.selection?.frameId === frame.id ? canvas.selection.runtimeId : null,
+    }, "*");
+  }
+}
+
+function activeFrameTree() {
+  return canvas.frameTrees.get(canvas.activeFrameId) || [];
+}
+
+function frameTreeNode(elementId, frameId = canvas.activeFrameId) {
+  return (canvas.frameTrees.get(frameId) || []).find((node) => node.id === elementId) || null;
+}
+
+function sourceElement(elementId) {
+  return canvas.server?.model?.elements?.find((element) => element.id === elementId) || null;
+}
+
+function seedExpandedLayers(nodes) {
+  for (const node of nodes) {
+    if (Number(node.depth || 0) < 2) canvas.expandedLayers.add(node.id);
+  }
+  for (const id of canvas.selection?.path?.slice(0, -1) || []) canvas.expandedLayers.add(id);
+}
+
+function compactLayerText(value, limit = 44) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function layerNodeLabel(node) {
+  const element = sourceElement(node.id);
+  const selectedRuntimeText = canvas.selection?.elementId === node.id
+    ? compactLayerText(canvas.selection.runtimeValue)
+    : "";
+  const runtimeText = selectedRuntimeText || compactLayerText(node.text);
+  if (runtimeText) return runtimeText;
+  if (element?.componentName && element.componentName !== "<module>") return element.componentName;
+  return element?.tag || node.tag || node.id;
+}
+
+function layerNodeMeta(node) {
+  const tag = node.tag ? `<${node.tag}>` : "元素";
+  return tag;
+}
+
+function layerStatusInfo(node) {
+  const element = sourceElement(node.id);
+  if (element?.locatorStatus === "ambiguous") return { key: "ambiguous", label: "歧义" };
+  if (element?.boundaryDecision) {
+    return {
+      key: element.boundaryDecision.result.toLowerCase(),
+      label: BOUNDARY_RESULT_LABELS[element.boundaryDecision.result] || "只读",
+    };
+  }
+  const editable = canvas.server?.project?.mode === "fixture"
+    ? Boolean(element && Object.keys(element.properties || {}).length)
+    : Boolean(element?.editable || element?.editableProperties?.length);
+  if (editable) return { key: "editable", label: "可编辑" };
+  return { key: "readonly", label: element ? "只读" : "运行时" };
+}
+
+function focusSelectionInFrame(frameId, elementId, instanceIndex = null, runtimeId = null) {
+  const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
+  iframe?.contentWindow?.postMessage({
+    type: "vcc:focus-selection",
+    frameId,
+    elementId,
+    instanceIndex,
+    runtimeId,
+  }, "*");
+}
+
+function renderLayerNode(node, childrenByParent, stack = new Set()) {
+  if (stack.has(node.id)) return "";
+  const children = childrenByParent.get(node.id) || [];
+  const expanded = children.length > 0 && canvas.expandedLayers.has(node.id);
+  const selected = canvas.selection?.frameId === canvas.activeFrameId
+    && canvas.selection.elementId === node.id;
+  const instanceLabel = Number(node.instanceCount || 1) > 1 ? ` · ${node.instanceCount} 实例` : "";
+  const nextStack = new Set(stack).add(node.id);
+  return `
+    <div class="layer-node" role="treeitem" aria-level="${Number(node.depth || 0) + 1}"${children.length ? ` aria-expanded="${expanded}"` : ""} data-layer-id="${escapeHtml(node.id)}">
+      <div class="layer-node-row" style="--layer-depth:${Number(node.depth || 0)}" data-selected="${selected}">
+        <button class="layer-toggle" data-layer-toggle="${escapeHtml(node.id)}" type="button" aria-label="${expanded ? "折叠" : "展开"}${escapeHtml(layerNodeLabel(node))}" ${children.length ? "" : "disabled"}>${children.length ? (expanded ? "⌄" : "›") : "·"}</button>
+        <button class="layer-select" data-layer-select="${escapeHtml(node.id)}" type="button" title="定位并选择 ${escapeHtml(layerNodeLabel(node))}">
+          <strong>${escapeHtml(layerNodeLabel(node))}</strong>
+          <span>${escapeHtml(layerNodeMeta(node))}${escapeHtml(instanceLabel)}</span>
+        </button>
+        ${node.visible === false ? '<span class="layer-status" data-hidden="true">隐藏</span>' : ""}
+      </div>
+      ${expanded ? `<div role="group">${children.map((child) => renderLayerNode(child, childrenByParent, nextStack)).join("")}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderLayerNavigator() {
+  if (!elements.layerTree) return;
+  const entry = currentFrameEntry();
+  const frame = entry?.frame;
+  elements.layerFrameLabel.textContent = frame ? `${frame.label} · ${frame.width}` : "没有活动视窗";
+  const nodes = activeFrameTree();
+  if (!nodes.length) {
+    elements.layerTree.innerHTML = `<div class="layer-empty-state">${canvas.server?.project?.mapping?.status === "ready" || canvas.server?.project?.mode === "fixture" ? "等待当前视窗上报页面层级…" : "当前项目没有可用的源码映射层级。"}</div>`;
+    return;
+  }
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const childrenByParent = new Map();
+  const roots = [];
+  for (const node of nodes) {
+    if (!node.parentId || !nodeIds.has(node.parentId) || node.parentId === node.id) {
+      roots.push(node);
+      continue;
+    }
+    const children = childrenByParent.get(node.parentId) || [];
+    children.push(node);
+    childrenByParent.set(node.parentId, children);
+  }
+  elements.layerTree.innerHTML = roots.map((node) => renderLayerNode(node, childrenByParent)).join("")
+    || '<div class="layer-empty-state">当前视窗没有可展示的映射节点。</div>';
+  for (const button of elements.layerTree.querySelectorAll("[data-layer-toggle]")) {
+    button.addEventListener("click", () => {
+      const id = button.dataset.layerToggle;
+      if (canvas.expandedLayers.has(id)) canvas.expandedLayers.delete(id);
+      else canvas.expandedLayers.add(id);
+      renderLayerNavigator();
+    });
+  }
+  for (const button of elements.layerTree.querySelectorAll("[data-layer-select]")) {
+    button.addEventListener("click", () => {
+      const node = frameTreeNode(button.dataset.layerSelect);
+      if (!node) return;
+      selectFromPath(canvas.activeFrameId, node.path, node.path.length - 1, {
+        focus: true,
+        instanceIndex: node.instances?.[0]?.index ?? null,
+        instanceCount: node.instanceCount || 0,
+        runtimeId: node.instances?.[0]?.runtimeId || null,
+        runtimeValue: node.instances?.[0]?.text ?? node.text,
+        runtimePath: node.instances?.[0]?.runtimePath || [],
+      });
+    });
+  }
+  requestAnimationFrame(() => {
+    elements.layerTree.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function renderLocalHierarchy() {
+  if (!elements.localHierarchySection) return;
+  if (!canvas.selection) {
+    elements.localHierarchySection.hidden = true;
+    elements.localHierarchy.innerHTML = "";
+    return;
+  }
+  const nodes = activeFrameTree();
+  const current = nodes.find((node) => node.id === canvas.selection.elementId);
+  if (!current) {
+    elements.localHierarchySection.hidden = true;
+    elements.localHierarchy.innerHTML = "";
+    return;
+  }
+  const related = [];
+  const selectedPath = normalizedRuntimePath(canvas.selection.runtimePath);
+  const currentRuntimeDepth = selectedPath.findIndex((entry) => entry.runtimeId === canvas.selection.runtimeId);
+  const parentRuntime = currentRuntimeDepth > 0 ? selectedPath[currentRuntimeDepth - 1] : null;
+  const parentNode = parentRuntime ? nodes.find((node) => node.id === parentRuntime.elementId) : null;
+  if (parentNode) related.push({ relation: "父级", node: parentNode, runtime: parentRuntime });
+  related.push({
+    relation: "当前",
+    node: current,
+    current: true,
+    runtime: selectedPath[currentRuntimeDepth] || null,
+  });
+  const childNodes = nodes.filter((node) => (
+    node.parentId === current.id
+    && node.instances?.some((instance) => normalizedRuntimePath(instance.runtimePath)
+      .some((entry) => entry.runtimeId === canvas.selection.runtimeId))
+  ));
+  for (const child of childNodes.slice(0, 8)) {
+    const runtime = resolveRuntimeSelection(canvas.activeFrameId, child.path, child.path.length - 1);
+    related.push({ relation: "子级", node: child, runtime });
+  }
+  elements.localHierarchySection.hidden = false;
+  elements.localHierarchy.innerHTML = related.map(({ relation, node, current: isCurrent, runtime }) => {
+    const source = sourceElement(node.id);
+    const label = compactLayerText(runtime?.runtimeValue) || (source?.tag ? `<${source.tag}>` : "元素");
+    return `<button class="local-layer-button" data-local-layer-id="${escapeHtml(node.id)}" data-current="${Boolean(isCurrent)}" type="button"><span>${relation}</span><strong>${escapeHtml(label)}</strong></button>`;
+  }).join("");
+  for (const button of elements.localHierarchy.querySelectorAll("[data-local-layer-id]")) {
+    button.addEventListener("click", () => {
+      const node = frameTreeNode(button.dataset.localLayerId);
+      if (!node) return;
+      selectFromPath(canvas.activeFrameId, node.path, node.path.length - 1, { focus: true });
+    });
+  }
+}
+
+function previewPixel(value) {
+  return value == null ? "" : `${value}px`;
+}
+
+function previewFlexValue(value) {
+  if (value === "start") return "flex-start";
+  if (value === "end") return "flex-end";
+  if (value === "between") return "space-between";
+  if (value === "around") return "space-around";
+  if (value === "evenly") return "space-evenly";
+  return value || "";
+}
+
+function previewElementsForFrame(frame) {
+  return (canvas.server?.model?.elements || []).map((element) => {
+    const value = (property) => resolvedProperty(element, property, frame.width)?.value ?? null;
+    const padding = value("padding");
+    const paddingX = value("paddingX");
+    const paddingY = value("paddingY");
+    return {
+      id: element.id,
+      text: element.properties?.textContent ? element.text ?? "" : null,
+      href: element.properties?.href?.scopes?.base?.value ?? null,
+      target: element.properties?.target?.scopes?.base?.value ?? null,
+      styles: {
+        padding: "",
+        gap: previewPixel(value("gap")),
+        rowGap: previewPixel(value("rowGap")),
+        columnGap: previewPixel(value("columnGap")),
+        borderRadius: previewPixel(value("borderRadius")),
+        background: value("backgroundColor") || "",
+        fontSize: previewPixel(value("fontSize")),
+        left: previewPixel(value("left")),
+        right: previewPixel(value("right")),
+        top: previewPixel(value("top")),
+        bottom: previewPixel(value("bottom")),
+        paddingLeft: previewPixel(value("paddingLeft") ?? paddingX ?? padding),
+        paddingRight: previewPixel(value("paddingRight") ?? paddingX ?? padding),
+        paddingTop: previewPixel(value("paddingTop") ?? paddingY ?? padding),
+        paddingBottom: previewPixel(value("paddingBottom") ?? paddingY ?? padding),
+        marginTop: previewPixel(value("marginTop")),
+        marginRight: previewPixel(value("marginRight")),
+        marginBottom: previewPixel(value("marginBottom")),
+        marginLeft: previewPixel(value("marginLeft")),
+        alignItems: previewFlexValue(value("alignItems")),
+        justifyContent: previewFlexValue(value("justifyContent")),
+      },
+    };
+  });
+}
+
+function syncFramePreviews(frameIds = allFrames().map(({ frame }) => frame.id)) {
+  if (canvas.server?.project?.mode !== "fixture") return;
+  for (const frameId of frameIds) {
+    const entry = allFrames().find(({ frame }) => frame.id === frameId);
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
+    if (!entry || !iframe) continue;
+    const previewElements = previewElementsForFrame(entry.frame);
+    iframe.contentWindow?.postMessage({
+      type: "vcc:update-preview",
+      frameId,
+      elements: previewElements,
+    }, "*");
+  }
+  syncFrameSelection();
+}
+
+function previewTextInFrames(elementId, value) {
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:preview-text",
+      frameId: frame.id,
+      elementId,
+      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
+      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
+      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
+      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      value: String(value),
+    }, "*");
+  }
+}
+
+function previewHrefInFrames(elementId, value) {
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:preview-href",
+      frameId: frame.id,
+      elementId,
+      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
+      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
+      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
+      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      value: String(value),
+    }, "*");
+  }
+}
+
+function previewTargetInFrames(elementId, value) {
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:preview-target",
+      frameId: frame.id,
+      elementId,
+      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
+      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
+      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
+      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      value: String(value),
+    }, "*");
+  }
+}
+
+function previewStyleInFrames(elementId, property, value) {
+  if (!PREVIEW_STYLE_PROPERTIES.has(property)) return;
+  const numericProperties = new Set([
+    "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+    "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius",
+    "gap", "rowGap", "columnGap", "fontSize",
+  ]);
+  const numeric = Number(value);
+  const cssValue = numericProperties.has(property)
+    ? value === "" || !Number.isFinite(numeric) ? "" : `${numeric}px`
+    : String(value ?? "");
+  for (const { frame } of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+    iframe?.contentWindow?.postMessage({
+      type: "vcc:preview-style",
+      frameId: frame.id,
+      elementId,
+      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
+      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
+      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
+      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      property,
+      value: cssValue,
+    }, "*");
+  }
+}
+
+function previewPropertyInFrames(elementId, property, value) {
+  if (property === "textContent") previewTextInFrames(elementId, value);
+  if (property === "href") previewHrefInFrames(elementId, value);
+  if (property === "target") previewTargetInFrames(elementId, value);
+  if (PREVIEW_STYLE_PROPERTIES.has(property)) previewStyleInFrames(elementId, property, value);
+}
+
+function setGeometryPropertyInSelection(property) {
+  const frameId = canvas.selection?.frameId;
+  if (!frameId) return;
+  const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
+  iframe?.contentWindow?.postMessage({
+    type: "vcc:set-geometry-property",
+    frameId,
+    property: property || null,
+  }, "*");
+}
+
+function normalizedRuntimePath(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry) => entry?.elementId).map((entry) => ({
+    elementId: String(entry.elementId),
+    runtimeId: entry.runtimeId ? String(entry.runtimeId) : null,
+    instanceIndex: Number.isInteger(entry.instanceIndex) ? entry.instanceIndex : null,
+    instanceCount: Number.isInteger(entry.instanceCount) ? entry.instanceCount : 0,
+    runtimeValue: String(entry.runtimeValue || ""),
+    runtimeProperties: entry.runtimeProperties && typeof entry.runtimeProperties === "object"
+      ? entry.runtimeProperties
+      : {},
+  }));
+}
+
+function resolveRuntimeSelection(frameId, path, depth, explicit = {}) {
+  const targetId = path[depth];
+  const explicitPath = normalizedRuntimePath(explicit.runtimePath);
+  const explicitEntry = explicitPath[depth]?.elementId === targetId
+    ? explicitPath[depth]
+    : explicitPath.findLast((entry) => entry.elementId === targetId);
+  if (explicitEntry) return { ...explicitEntry, runtimePath: explicitPath };
+
+  const currentPath = canvas.selection?.frameId === frameId
+    ? normalizedRuntimePath(canvas.selection.runtimePath)
+    : [];
+  const currentEntry = currentPath[depth]?.elementId === targetId
+    ? currentPath[depth]
+    : currentPath.findLast((entry) => entry.elementId === targetId);
+  if (currentEntry) return { ...currentEntry, runtimePath: currentPath };
+
+  const node = frameTreeNode(targetId, frameId);
+  const candidates = node?.instances || [];
+  let chosen = null;
+  if (currentPath.length) {
+    const currentRuntimeIds = new Set(currentPath.map((entry) => entry.runtimeId).filter(Boolean));
+    const ranked = candidates.map((candidate) => ({
+      candidate,
+      score: normalizedRuntimePath(candidate.runtimePath)
+        .filter((entry) => currentRuntimeIds.has(entry.runtimeId)).length,
+    })).sort((left, right) => right.score - left.score);
+    if (ranked[0]?.score > 0) chosen = ranked[0].candidate;
+  }
+  chosen ||= candidates.find((candidate) => candidate.runtimeId === explicit.runtimeId)
+    || candidates.find((candidate) => candidate.index === explicit.instanceIndex)
+    || candidates.find((candidate) => candidate.visible !== false)
+    || candidates[0]
+    || null;
+  const chosenPath = normalizedRuntimePath(chosen?.runtimePath);
+  const chosenEntry = chosenPath[depth]?.elementId === targetId
+    ? chosenPath[depth]
+    : chosenPath.findLast((entry) => entry.elementId === targetId);
+  if (chosenEntry) return { ...chosenEntry, runtimePath: chosenPath };
+  return {
+    runtimeId: explicit.runtimeId || chosen?.runtimeId || null,
+    instanceIndex: Number.isInteger(explicit.instanceIndex) ? explicit.instanceIndex : chosen?.index ?? null,
+    instanceCount: Number.isInteger(explicit.instanceCount) ? explicit.instanceCount : node?.instanceCount || 0,
+    runtimeValue: String(explicit.runtimeValue || chosen?.text || node?.text || ""),
+    runtimeProperties: explicit.runtimeProperties || chosen?.runtimeProperties || {},
+    runtimePath: explicitPath,
+  };
+}
+
+function selectFromPath(frameId, path, depth, {
+  focus = false,
+  instanceIndex = null,
+  instanceCount = 0,
+  runtimeId = null,
+  runtimeValue = "",
+  runtimePath = null,
+} = {}) {
+  if (!path?.length) return;
+  closeColorPicker();
+  elements.codeScope.value = "instance";
+  const boundedDepth = Math.max(0, Math.min(depth, path.length - 1));
+  const runtimeSelection = resolveRuntimeSelection(frameId, path, boundedDepth, {
+    instanceIndex,
+    instanceCount,
+    runtimeId,
+    runtimeValue,
+    runtimePath,
+  });
+  const resolvedPath = runtimeSelection.runtimePath.length
+    ? runtimeSelection.runtimePath.map((entry) => entry.elementId)
+    : path;
+  const runtimeDepth = runtimeSelection.runtimeId
+    ? runtimeSelection.runtimePath.findIndex((entry) => entry.runtimeId === runtimeSelection.runtimeId)
+    : -1;
+  const resolvedDepth = runtimeDepth >= 0
+    ? runtimeDepth
+    : Math.max(0, resolvedPath.lastIndexOf(path[boundedDepth]));
+  canvas.selection = {
+    frameId,
+    path: resolvedPath,
+    depth: resolvedDepth,
+    elementId: path[boundedDepth],
+    instanceIndex: runtimeSelection.instanceIndex,
+    instanceCount: runtimeSelection.instanceCount,
+    runtimeId: runtimeSelection.runtimeId,
+    runtimeValue: runtimeSelection.runtimeValue,
+    runtimeProperties: runtimeSelection.runtimeProperties || {},
+    runtimePath: runtimeSelection.runtimePath,
+  };
+  for (const id of resolvedPath.slice(0, resolvedDepth)) canvas.expandedLayers.add(id);
+  activateFrame(frameId);
+  renderInspector({ resetBreakpoint: true });
+  renderLayerNavigator();
+  syncFrameSelection();
+  if (focus) focusSelectionInFrame(
+    frameId,
+    canvas.selection.elementId,
+    canvas.selection.instanceIndex,
+    canvas.selection.runtimeId,
+  );
+}
+
+function frameEntryForMessage(event) {
+  for (const entry of allFrames()) {
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(entry.frame.id)}"]`);
+    if (iframe?.contentWindow === event.source) return entry;
+  }
+  return null;
+}
+
+function handleFrameMessage(event) {
+  const payload = event.data;
+  if (!payload?.type?.startsWith?.("vcc:")) return;
+  const sourceEntry = frameEntryForMessage(event);
+  if (!sourceEntry) return;
+  const data = { ...payload, frameId: sourceEntry.frame.id };
+
+  if (data.type === "vcc:frame-ready") {
+    syncFrameSelection();
+    setSpacePanPressed(canvas.spacePressed);
+    return;
+  }
+  if (data.type === "vcc:frame-activate") {
+    activateFrame(sourceEntry.frame.id);
+    return;
+  }
+  if (data.type === "vcc:navigation") {
+    const route = normalizeFrameRoute(data.href || data.route);
+    if (!route) return;
+    sourceEntry.frame.browsingRoute = route;
+    sourceEntry.frame.canGoBack = Boolean(data.canGoBack);
+    sourceEntry.frame.canGoForward = Boolean(data.canGoForward);
+    if (sourceEntry.frame.id === canvas.activeFrameId) {
+      if (canvas.interactionMode === "edit" && route !== sourceEntry.group.route) {
+        lockFrameRoute(sourceEntry, route);
+      } else renderRouteNavigation();
+    }
+    return;
+  }
+  if (data.type === "vcc:blocked-navigation") {
+    activateFrame(sourceEntry.frame.id);
+    toast(data.reason === "external-origin"
+      ? "外部链接不会覆盖画布，请在独立 Browser 标签中打开"
+      : "新窗口或父级跳转已被画布安全拦截");
+    return;
+  }
+  if (data.type === "vcc:frame-tree") {
+    canvas.frameTrees.set(data.frameId, Array.isArray(data.nodes) ? data.nodes : []);
+    if (data.frameId === canvas.activeFrameId) {
+      const selectedNode = (data.nodes || []).find((node) => node.id === canvas.selection?.elementId);
+      const selectedInstance = selectedNode?.instances?.find((instance) => (
+        instance.runtimeId === canvas.selection?.runtimeId
+      )) || (Number.isInteger(canvas.selection?.instanceIndex)
+        ? selectedNode?.instances?.find((instance) => instance.index === canvas.selection.instanceIndex)
+        : null);
+      if (selectedInstance) {
+        canvas.selection.instanceIndex = selectedInstance.index;
+        canvas.selection.instanceCount = selectedNode.instanceCount || 0;
+        canvas.selection.runtimeId = selectedInstance.runtimeId || null;
+        canvas.selection.runtimePath = normalizedRuntimePath(selectedInstance.runtimePath);
+      }
+      if (selectedInstance && selectedInstance.text !== canvas.selection.runtimeValue) {
+        canvas.selection.runtimeValue = selectedInstance.text;
+        if (!elements.propertyList.contains(document.activeElement)) renderInspector();
+      }
+      seedExpandedLayers(data.nodes || []);
+      renderLayerNavigator();
+      renderLocalHierarchy();
+    }
+    return;
+  }
+  if (data.type === "vcc:space-pan-state") {
+    setSpacePanPressed(Boolean(data.pressed));
+    return;
+  }
+  if (data.type === "vcc:canvas-pan-start" || data.type === "vcc:canvas-pan-move") {
+    const point = frameCanvasPoint(data.frameId, data);
+    if (!point) return;
+    if (data.type === "vcc:canvas-pan-start") {
+      beginCanvasPan(point.x, point.y, { suspendFrames: false });
+    } else updateCanvasPan(point.x, point.y);
+    return;
+  }
+  if (data.type === "vcc:canvas-pan-end") {
+    endCanvasPan();
+    return;
+  }
+  if (data.type === "vcc:canvas-wheel") {
+    if (data.zoomIntent !== true) return;
+    const entry = allFrames().find(({ frame }) => frame.id === data.frameId);
+    const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(data.frameId)}"]`);
+    if (!entry || !iframe) return;
+    const rect = iframe.getBoundingClientRect();
+    const scaleX = rect.width / entry.frame.width;
+    const scaleY = rect.height / entry.frame.height;
+    zoomFromWheel(
+      Number(data.deltaY) || 0,
+      rect.left + (Number(data.clientX) || 0) * scaleX,
+      rect.top + (Number(data.clientY) || 0) * scaleY,
+      Number(data.deltaMode) || 0,
+    );
+    return;
+  }
+  if (data.type === "vcc:clear-selection") {
+    clearSelection();
+    return;
+  }
+  if (data.type === "vcc:select" || data.type === "vcc:click") {
+    selectFromPath(data.frameId, data.path, data.path.length - 1, {
+      instanceIndex: Number.isInteger(data.instanceIndex) ? data.instanceIndex : null,
+      instanceCount: Number.isInteger(data.instanceCount) ? data.instanceCount : 0,
+      runtimeId: data.runtimeId,
+      runtimeValue: data.runtimeValue,
+      runtimePath: data.runtimePath,
+    });
+    return;
+  }
+  if (data.type === "vcc:double-click") {
+    selectFromPath(data.frameId, data.path, data.path.length - 1, {
+      instanceIndex: Number.isInteger(data.instanceIndex) ? data.instanceIndex : null,
+      instanceCount: Number.isInteger(data.instanceCount) ? data.instanceCount : 0,
+      runtimeId: data.runtimeId,
+      runtimeValue: data.runtimeValue,
+      runtimePath: data.runtimePath,
+    });
+    return;
+  }
+  if (data.type === "vcc:absolute-move") {
+    applyAbsoluteMove(data).catch(handleActionError);
+    return;
+  }
+  if (data.type === "vcc:gap-drag") {
+    applyGapDrag(data).catch(handleActionError);
+  }
+}
+
+function elementForSelection(selection = canvas.selection) {
+  return canvas.server?.model?.elements?.find((element) => element.id === selection?.elementId) || null;
+}
+
+function selectionIdentity(selection = canvas.selection) {
+  if (!selection) return null;
+  const runtimePathKey = JSON.stringify(normalizedRuntimePath(selection.runtimePath).map((entry) => [
+    entry.elementId,
+    entry.instanceIndex,
+    entry.instanceCount,
+  ]));
+  return {
+    frameId: selection.frameId,
+    elementId: selection.elementId,
+    runtimeId: selection.runtimeId || null,
+    instanceIndex: Number.isInteger(selection.instanceIndex) ? selection.instanceIndex : null,
+    instanceCount: Number.isInteger(selection.instanceCount) ? selection.instanceCount : 0,
+    runtimePathKey,
+  };
+}
+
+function sameSelectionIdentity(left, right = canvas.selection) {
+  const a = selectionIdentity(left);
+  const b = selectionIdentity(right);
+  return Boolean(a && b
+    && a.frameId === b.frameId
+    && a.elementId === b.elementId
+    && a.runtimeId === b.runtimeId
+    && a.instanceIndex === b.instanceIndex
+    && a.instanceCount === b.instanceCount
+    && a.runtimePathKey === b.runtimePathKey);
+}
+
+function renderBreadcrumbs() {
+  if (!canvas.selection) {
+    elements.selectionBreadcrumbs.innerHTML = "<span>单击页面中的元素开始</span>";
+    return;
+  }
+  elements.selectionBreadcrumbs.innerHTML = canvas.selection.path.map((id, index) => {
+    const separator = index === 0 ? "" : '<span class="breadcrumb-separator">›</span>';
+    const source = sourceElement(id);
+    const label = compactLayerText(source?.text) || (source?.tag ? `<${source.tag}>` : "元素");
+    return `${separator}<button type="button" data-breadcrumb-depth="${index}" data-active="${index === canvas.selection.depth}">${escapeHtml(label)}</button>`;
+  }).join("");
+  for (const button of elements.selectionBreadcrumbs.querySelectorAll("[data-breadcrumb-depth]")) {
+    button.addEventListener("click", () => selectFromPath(
+      canvas.selection.frameId,
+      canvas.selection.path,
+      Number(button.dataset.breadcrumbDepth),
+    ));
+  }
+}
+
+function renderBreakpointOptions() {
+  if (!canvas.server) return;
+  const currentValue = elements.breakpointScope.value;
+  const friendlyNames = {
+    sm: "小屏及以上",
+    md: "平板及以上",
+    lg: "桌面及以上",
+    xl: "大屏及以上",
+  };
+  elements.breakpointScope.innerHTML = canvas.server.breakpoints.map((breakpoint) => `
+    <option value="${breakpoint.id}">${breakpoint.minWidth
+      ? `${friendlyNames[breakpoint.id] || breakpoint.label} · ≥${breakpoint.minWidth}px`
+      : "默认样式"}</option>
+  `).join("");
+  if (canvas.server.breakpoints.some((breakpoint) => breakpoint.id === currentValue)) {
+    elements.breakpointScope.value = currentValue;
+  }
+}
+
+function selectionObject(element) {
+  const labels = {
+    article: { current: "这个卡片", plural: "卡片" },
+    button: { current: "这个按钮", plural: "按钮" },
+    a: { current: "这个链接", plural: "链接" },
+    img: { current: "这张图片", plural: "图片" },
+    input: { current: "这个输入框", plural: "输入框" },
+    textarea: { current: "这个输入框", plural: "输入框" },
+    select: { current: "这个选择框", plural: "选择框" },
+    p: { current: "这段文字", plural: "文字" },
+    h1: { current: "这段标题", plural: "标题" },
+    h2: { current: "这段标题", plural: "标题" },
+    h3: { current: "这段标题", plural: "标题" },
+    h4: { current: "这段标题", plural: "标题" },
+    h5: { current: "这段标题", plural: "标题" },
+    h6: { current: "这段标题", plural: "标题" },
+    span: { current: "这个标签", plural: "标签" },
+    section: { current: "这个区块", plural: "区块" },
+    main: { current: "这个页面区域", plural: "页面区域" },
+    nav: { current: "这个导航", plural: "导航" },
+    form: { current: "这个表单", plural: "表单" },
+    div: { current: "这个容器", plural: "容器" },
+  };
+  return labels[element?.tag?.toLowerCase?.()] || { current: "这个元素", plural: "元素" };
+}
+
+function codeScopeLabels(element) {
+  return { instance: `只改${selectionObject(element).current}` };
+}
+
+function renderCodeScopeOptions(element) {
+  elements.codeScope.innerHTML = `<option value="instance">${escapeHtml(codeScopeLabels(element).instance)}</option>`;
+  elements.codeScope.value = "instance";
+}
+
+function alignmentState(element, width) {
+  const runtime = canvas.selection?.elementId === element.id ? canvas.selection.runtimeProperties || {} : {};
+  const alignItems = runtime.alignItems ?? resolvedProperty(element, "alignItems", width)?.value
+    ?? canvas.server.styleDefinitions.alignItems.defaultValue;
+  const justifyContent = runtime.justifyContent ?? resolvedProperty(element, "justifyContent", width)?.value
+    ?? canvas.server.styleDefinitions.justifyContent.defaultValue;
+  const column = element.classes.includes("flex-col");
+  return {
+    column,
+    horizontal: column ? alignItems : justifyContent,
+    vertical: column ? justifyContent : alignItems,
+  };
+}
+
+function alignmentControl(element, width) {
+  const state = alignmentState(element, width);
+  const horizontalOptions = [
+    ["start", "左"],
+    ["center", "水平居中"],
+    ["end", "右"],
+  ];
+  const verticalOptions = [
+    ["start", "上"],
+    ["center", "垂直居中"],
+    ["end", "下"],
+  ];
+  const choices = verticalOptions.flatMap(([vertical, verticalLabel]) => (
+    horizontalOptions.map(([horizontal, horizontalLabel]) => {
+      const checked = state.horizontal === horizontal && state.vertical === vertical;
+      return `
+        <label class="alignment-cell" title="${horizontalLabel} · ${verticalLabel}">
+          <input class="alignment-choice" type="radio" name="alignment-${escapeHtml(element.id)}" data-horizontal="${horizontal}" data-vertical="${vertical}" aria-label="${horizontalLabel}，${verticalLabel}" ${checked ? "checked" : ""} />
+        </label>
+      `;
+    })
+  )).join("");
+  const gapDefinition = element.properties.gap;
+  const gapResolved = gapDefinition ? resolvedProperty(element, "gap", width) : null;
+  const gapValue = canvas.selection?.elementId === element.id
+    ? canvas.selection.runtimeProperties?.gap ?? gapResolved?.value ?? canvas.server.styleDefinitions.gap.defaultValue
+    : gapResolved?.value ?? canvas.server.styleDefinitions.gap.defaultValue;
+  return `
+    <div class="layout-control-row" data-layout-control>
+      <div class="alignment-field">
+        <div class="layout-field-heading"><strong>布局对齐</strong><span>${state.column ? "纵向" : "横向"} Flex</span></div>
+        <div class="alignment-grid" role="radiogroup" aria-label="布局对齐方式">${choices}</div>
+      </div>
+      ${gapDefinition ? `
+        <div class="layout-gap-field">
+          <div class="layout-field-heading" data-scrub-label><strong>元素间距</strong><span>当前值</span></div>
+          <div class="property-control">
+            <input class="property-input" data-property="gap" type="number" value="${escapeHtml(gapValue)}" min="0" max="9999" step="1" />
+            <span class="property-unit">px</span>
+          </div>
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+function propertyOwnerLabel(element, property) {
+  const owner = element.propertyOwners?.[property];
+  if (!owner) return "";
+  const ownerLabels = {
+    "component-definition": `组件定义 ${owner.componentName || ""}`.trim(),
+    "jsx-element": "当前 JSX",
+  };
+  const tokenLabels = {
+    "tailwind-theme": "Tailwind Token",
+    literal: "局部字面量",
+    "css-variable": "CSS Variable",
+    "jsx-static-text": "静态 JSX 文字",
+    "jsx-static-data": "本地静态数据",
+    "jsx-static-attribute": "静态 JSX 属性",
+    "runtime-expression": "运行时表达式",
+  };
+  return [ownerLabels[owner.kind] || owner.kind, tokenLabels[owner.tokenSource] || owner.tokenSource]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function propertyControl(element, property, definition, width) {
+  const resolved = resolvedProperty(element, property, width);
+  const runtimeValue = canvas.selection?.elementId === element.id
+    ? property === "textContent"
+      ? canvas.selection.runtimeValue
+      : canvas.selection.runtimeProperties?.[property] ?? null
+    : null;
+  const value = runtimeValue ?? resolved?.value ?? definition.defaultValue ?? definition.allowedValues[0] ?? "";
+  const source = runtimeValue != null ? "当前值" : resolved ? "已设置" : "使用默认值";
+  if (definition.kind === "text") {
+    return `
+      <div class="property-row property-row-text" data-property-row="${property}">
+        <div class="property-meta"><strong>${escapeHtml(definition.label)}</strong><span>${escapeHtml(source)}</span></div>
+        <textarea class="property-input property-text" data-property="${property}" data-kind="text" rows="2">${escapeHtml(value)}</textarea>
+      </div>
+    `;
+  }
+  if (definition.kind === "color") {
+    const colorValue = normalizeColorInput(value) || value;
+    return `
+      <div class="property-row" data-property-row="${property}">
+        <div class="property-meta"><strong>${escapeHtml(definition.label)}</strong><span>${escapeHtml(source)}</span></div>
+        <div class="color-control">
+          <button class="color-trigger" data-color-property="${property}" data-color-value="${escapeHtml(colorValue)}" type="button" aria-label="编辑${escapeHtml(definition.label)}">
+            <span class="color-trigger-swatch" style="--swatch-color:${escapeHtml(colorValue)}" aria-hidden="true"></span>
+            <code>${escapeHtml(colorValue)}</code>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+  if (definition.kind === "enum") {
+    const options = definition.allowedValues.map((option) => (
+      `<option value="${escapeHtml(option)}"${option === value ? " selected" : ""}>${escapeHtml(option)}</option>`
+    )).join("");
+    return `
+      <div class="property-row" data-property-row="${property}">
+        <div class="property-meta"><strong>${escapeHtml(definition.label)}</strong><span>${escapeHtml(source)}</span></div>
+        <select class="property-input" data-property="${property}" data-kind="enum">${options}</select>
+      </div>
+    `;
+  }
+  return `
+    <div class="property-row" data-property-row="${property}">
+      <div class="property-meta" data-scrub-label><strong>${escapeHtml(definition.label)}</strong><span>${escapeHtml(source)}</span></div>
+      <div class="property-control">
+        <input class="property-input" data-property="${property}" type="number" value="${escapeHtml(value)}" min="${escapeHtml(definition.min ?? 0)}" max="${escapeHtml(definition.max ?? 9999)}" step="${escapeHtml(definition.step ?? 1)}" />
+        <span class="property-unit">${escapeHtml(definition.unit)}</span>
+      </div>
+    </div>
+  `;
+}
+
+const SPACING_PROPERTY_GROUPS = [
+  {
+    label: "内边距",
+    hint: "上 · 右 · 下 · 左",
+    properties: ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"],
+  },
+  {
+    label: "外边距",
+    hint: "上 · 右 · 下 · 左",
+    properties: ["marginTop", "marginRight", "marginBottom", "marginLeft"],
+  },
+  {
+    label: "双轴间距",
+    hint: "行 · 列",
+    properties: ["rowGap", "columnGap"],
+  },
+];
+
+const COMPACT_SPACING_PROPERTIES = new Set(
+  SPACING_PROPERTY_GROUPS.flatMap((group) => group.properties),
+);
+
+function spacingPropertyControls(element, width, livePreview) {
+  return SPACING_PROPERTY_GROUPS.map((group) => {
+    const properties = group.properties.filter((property) => (
+      element.properties[property]
+      && (!livePreview || element.editableProperties?.includes(property))
+    ));
+    if (!properties.length) return "";
+    return `
+      <section class="spacing-property-group" data-spacing-group="${escapeHtml(group.label)}">
+        <div class="spacing-property-heading"><strong>${escapeHtml(group.label)}</strong><span>${escapeHtml(group.hint)}</span></div>
+        <div class="spacing-property-grid" data-count="${properties.length}">
+          ${properties.map((property) => propertyControl(
+            element,
+            property,
+            canvas.server.styleDefinitions[property],
+            width,
+          )).join("")}
+        </div>
+      </section>
+    `;
+  }).filter(Boolean);
+}
+
+function normalizedVisibleValue(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function provenanceOriginLabel(origin) {
+  const labels = {
+    "jsx-static-text": "静态 JSX 文字",
+    "jsx-static-prop": "静态组件 Prop",
+    "component-input": "组件输入",
+    "local-literal": "本地静态值",
+    "local-array": "本地数组",
+    "local-object": "本地对象",
+    "imported-value": "导入值",
+    "runtime-expression": "运行时表达式",
+    "nested-component": "嵌套组件输出",
+  };
+  return labels[origin?.kind] || origin?.kind || "未知来源";
+}
+
+function matchedComponentCallsite(element) {
+  const callSites = element.valueProvenance?.componentBoundary?.callSites || [];
+  const runtimeValue = normalizedVisibleValue(
+    canvas.selection?.elementId === element.id ? canvas.selection.runtimeValue : "",
+  );
+  if (!runtimeValue) return { runtimeValue, matches: [], callsite: null, origin: null };
+  const matches = callSites.flatMap((callsite) => (
+    callsite.childValues
+      .filter((origin) => origin.static && normalizedVisibleValue(origin.valuePreview) === runtimeValue)
+      .map((origin) => ({ callsite, origin }))
+  ));
+  return {
+    runtimeValue,
+    matches,
+    callsite: matches.length === 1 ? matches[0].callsite : null,
+    origin: matches.length === 1 ? matches[0].origin : null,
+  };
+}
+
+function provenanceOriginSummary(origin) {
+  if (!origin) return "没有可独立识别的直接值";
+  return [
+    provenanceOriginLabel(origin),
+    origin.via ? `经 ${origin.via}` : "",
+    origin.valuePreview ? `值 ${origin.valuePreview}` : "",
+    origin.expressionType && !origin.static ? origin.expressionType : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function renderValueProvenance(element) {
+  const provenance = element.valueProvenance;
+  if (!provenance) return "";
+  const matched = matchedComponentCallsite(element);
+  const boundary = provenance.componentBoundary;
+  const nested = provenance.nestedComponents || [];
+  const notes = [];
+  if (provenance.renderedValue) {
+    notes.push(`
+      <div class="provenance-node" data-provenance-origin="${escapeHtml(provenance.renderedValue.kind)}">
+        <strong>当前 DOM / SVG 输出</strong>
+        <span>${escapeHtml(provenanceOriginSummary(provenance.renderedValue))}</span>
+        ${provenance.renderedValue.sourceId ? `<code>${escapeHtml(provenance.renderedValue.sourceId)}</code>` : ""}
+      </div>
+    `);
+  }
+  if (matched.callsite) {
+    notes.push(`
+      <div class="provenance-node provenance-node-current" data-provenance-callsite="current">
+        <strong>当前实例已匹配唯一调用位置</strong>
+        <span>${escapeHtml(`${matched.callsite.componentName} ${matched.origin.via} · ${matched.runtimeValue}`)}</span>
+        <code>${escapeHtml(matched.callsite.sourceId)}</code>
+      </div>
+    `);
+  } else if (boundary) {
+    const description = matched.runtimeValue
+      ? `运行时值“${matched.runtimeValue}”匹配 ${matched.matches.length} 个候选；组件共有 ${boundary.callSites.length} 个调用位置。`
+      : `组件共有 ${boundary.callSites.length} 个调用位置；选择实例后使用运行时值继续核对。`;
+    notes.push(`
+      <div class="provenance-node" data-provenance-callsite="candidate">
+        <strong>组件调用位置候选</strong>
+        <span>${escapeHtml(description)}</span>
+        <code>${escapeHtml(boundary.definitionSourcePath)}</code>
+      </div>
+    `);
+  }
+  for (const callsite of nested.slice(0, 6)) {
+    const values = [
+      ...callsite.childValues.map((origin) => `children: ${provenanceOriginSummary(origin)}`),
+      ...callsite.propValues
+        .filter((entry) => !["className", "key"].includes(entry.name))
+        .slice(0, 6)
+        .map((entry) => `${entry.name}: ${provenanceOriginSummary(entry.origin)}`),
+    ];
+    notes.push(`
+      <div class="provenance-node" data-provenance-component="${escapeHtml(callsite.componentName)}">
+        <strong>${escapeHtml(callsite.componentName)} · ${callsite.definitionStatus === "project-component" ? "项目组件" : "未解析或第三方组件"}</strong>
+        <span>${escapeHtml(values.join("；") || "当前调用没有可独立识别的值输入")}</span>
+        <code>${escapeHtml(callsite.sourceId)}</code>
+      </div>
+    `);
+  }
+  return `
+    <section class="value-provenance-panel" data-value-provenance="${escapeHtml(provenance.status)}">
+      <div class="value-provenance-heading">
+        <strong>可见值来源</strong>
+        <span>${escapeHtml(provenance.status === "resolved" ? "已定位" : provenance.status === "candidate" ? "候选" : provenance.status === "runtime" ? "运行时" : "无独立值")}</span>
+      </div>
+      <p>${escapeHtml(provenance.summary)}</p>
+      <div class="value-provenance-chain">${notes.join("")}</div>
+    </section>
+  `;
+}
+
+function renderInspector({ resetBreakpoint = false } = {}) {
+  if (!canvas.server) return;
+  const editEnabled = canvas.interactionMode === "edit" && sourceServiceOnline();
+  const livePreview = canvas.server.project.mode === "live";
+  const liveMapped = livePreview && canvas.server.project.mapping?.status === "ready";
+  const entry = currentFrameEntry();
+  const frame = entry?.frame || FRAME_PRESETS.desktop;
+  const element = elementForSelection();
+  elements.activeFrameLabel.textContent = `${frame.label} · ${frame.width}`;
+  elements.sourceCode.textContent = livePreview
+    ? liveMapped
+      ? element?.sourceSnippet || "映射已就绪。点击真实页面中的元素查看对应 JSX/TSX 开始标签。"
+      : "真实项目预览已连接，但当前项目没有可用的 DOM → JSX/TSX 映射入口。"
+    : canvas.server.source;
+  elements.revisionLabel.textContent = liveMapped
+    ? `已连接 · Revision ${canvas.server.revision}`
+    : livePreview
+      ? "Live Preview"
+      : `Revision ${canvas.server.revision}`;
+  elements.breakpointScope.disabled = livePreview && !liveMapped;
+  elements.codeScope.disabled = livePreview && !liveMapped;
+  renderBreakpointOptions();
+  renderCodeScopeOptions(element, liveMapped);
+  renderLocalHierarchy();
+  if (!livePreview || liveMapped) {
+    updateScopeHint();
+    if (elements.writeStatus.textContent.startsWith("真实项目预览")) elements.writeStatus.textContent = "等待修改";
+  }
+  updateHistoryButtons();
+  const lastChange = canvas.server.lastTransaction?.changes?.at(-1);
+  elements.changeDiff.textContent = livePreview
+    ? liveMapped
+      ? lastChange
+        ? `${lastChange.beforeToken || "∅"} → ${lastChange.afterToken}`
+        : "映射已就绪，暂无画布修改"
+      : "源码映射不可用"
+    : lastChange
+      ? `${lastChange.beforeToken || "∅"} → ${lastChange.afterToken}`
+      : "暂无画布修改";
+  if (livePreview && !liveMapped) {
+    elements.impactLabel.textContent = "预览模式";
+    elements.scopeHint.textContent = "当前项目未建立可靠源码定位，因此不会写入项目文件。";
+    elements.writeStatus.textContent = "真实项目预览已连接，源码写入保持关闭";
+  }
+  if (!sourceServiceOnline()) {
+    elements.impactLabel.textContent = "写入暂停";
+    elements.scopeHint.textContent = "源码服务已断开；当前值仅保留在页面中，不会提交到项目源码。";
+    elements.writeStatus.textContent = "源码写入已暂停；恢复连接前不会提交任何修改";
+  }
+
+  if (!element || !canvas.selection) {
+    closeColorPicker();
+    elements.selectionTitle.textContent = !editEnabled
+      ? sourceServiceOnline() ? "交互模式" : "源码服务已断开"
+      : liveMapped
+      ? "选择真实页面元素"
+      : livePreview
+        ? "真实项目预览"
+        : "尚未选择元素";
+    elements.sourceLocation.textContent = liveMapped
+      ? "DOM → JSX/TSX 映射已就绪"
+      : livePreview
+        ? "当前项目无法建立源码映射"
+        : "—";
+    elements.layoutMode.textContent = livePreview ? "Live page" : "—";
+    elements.selectionDepth.textContent = "层级 0";
+    elements.propertyList.innerHTML = livePreview
+      ? liveMapped
+        ? `<div class="empty-state live-preview-state"><strong>源码定位与属性归属已经运行</strong><span>点击页面元素。静态 JSX 文字、原生静态 href/target，以及四边内外间距、双轴 Gap 等静态 Tailwind 属性可直接写回。</span></div>`
+        : `<div class="empty-state live-preview-state"><strong>真实页面已经运行</strong><span>当前项目缺少可用的插桩入口，继续保持只读。</span></div>`
+      : `<div class="empty-state"><strong>选择一个页面元素</strong><span>单击选择外层盒子，双击逐层下钻，Esc 返回父级。</span></div>`;
+    if (!livePreview) {
+      elements.propertyList.innerHTML = `<div class="empty-state"><strong>${editEnabled ? "选择一个页面元素" : "页面交互已开启"}</strong><span>${editEnabled ? "单击会直达最深可映射元素；也可从左侧层级树精确选择，Esc 返回父级。" : "链接、按钮、输入和页面滚动保持原本行为；切换到编辑模式后再选择元素。"}</span></div>`;
+    } else if (!editEnabled) {
+      elements.propertyList.innerHTML = sourceServiceOnline()
+        ? '<div class="empty-state live-preview-state"><strong>页面交互已开启</strong><span>链接、按钮、输入和页面滚动保持原本行为；当前不会拦截点击或写入源码。</span></div>'
+        : '<div class="empty-state live-preview-state"><strong>源码服务已断开</strong><span>画布正在后台重连；连接恢复前所有源码写入保持关闭。</span></div>';
+    }
+    renderBreadcrumbs();
+    if (livePreview) {
+      elements.selectionBreadcrumbs.innerHTML = liveMapped
+        ? "<span>选择页面中的内容开始修改</span>"
+        : "<span>Live Preview · 只读</span>";
+    }
+    return;
+  }
+
+  elements.selectionTitle.textContent = canvas.selection.runtimeValue || element.text || `<${element.tag}>`;
+  elements.sourceLocation.textContent = element.text || `<${element.tag}>`;
+  elements.layoutMode.textContent = element.layout;
+  elements.selectionDepth.textContent = `层级 ${canvas.selection.depth}`;
+  if (resetBreakpoint) {
+    elements.codeScope.value = "instance";
+    const firstProperty = liveMapped
+      ? element.editableProperties?.[0]
+      : Object.keys(element.properties)[0];
+    const resolved = firstProperty ? effectivePropertyResolution(element, firstProperty, frame.width) : null;
+    elements.breakpointScope.value = resolved?.breakpoint || activeBreakpoint(frame.width).id;
+  }
+  updateScopeHint();
+  renderBreadcrumbs();
+
+  const propertyWidth = breakpointPreviewWidth(elements.breakpointScope.value);
+
+  const hasAlignmentControl = element.layout === "flex" && (
+    !livePreview
+    || ["alignItems", "justifyContent"].every((property) => element.editableProperties?.includes(property))
+  );
+  const propertyEntries = Object.entries(element.properties).filter(([property]) => (
+    !["alignItems", "justifyContent"].includes(property)
+    && !(hasAlignmentControl && property === "gap")
+    && !COMPACT_SPACING_PROPERTIES.has(property)
+  ));
+  const propertyControls = [
+    hasAlignmentControl ? alignmentControl(element, propertyWidth) : "",
+    ...spacingPropertyControls(element, propertyWidth, livePreview),
+    ...propertyEntries.map(([property]) => propertyControl(
+        element,
+        property,
+        canvas.server.styleDefinitions[property],
+        propertyWidth,
+      )),
+  ].filter(Boolean);
+  const layoutOwnerNotes = Object.entries(element.layoutPropertyOwners || {}).map(([property, owner]) => (
+    `<div class="property-owner-note"><strong>${property === "gap" ? "元素间距" : escapeHtml(property)}来自父级布局</strong><span>${escapeHtml(owner.sourceId || owner.ownerElementId)}</span></div>`
+  ));
+  elements.propertyList.innerHTML = propertyControls.length || layoutOwnerNotes.length
+    ? [...propertyControls, ...layoutOwnerNotes].filter(Boolean).join("")
+    : '<div class="empty-state"><strong>暂时不能修改这个元素</strong><span>系统无法安全保存这个位置的修改，请选择相邻层级重试。</span></div>';
+  const renderedSelection = canvas.selection ? {
+    ...canvas.selection,
+    runtimeProperties: { ...(canvas.selection.runtimeProperties || {}) },
+    runtimePath: normalizedRuntimePath(canvas.selection.runtimePath),
+  } : null;
+
+  for (const input of elements.propertyList.querySelectorAll(".property-input")) {
+    input.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(input.dataset.property));
+    input.addEventListener("focus", () => setGeometryPropertyInSelection(input.dataset.property));
+    input.addEventListener("blur", () => setGeometryPropertyInSelection(null));
+    let committedValue = input.value;
+    let committing = false;
+    const commit = () => {
+      if (input.value === committedValue || committing) return;
+      const nextValue = input.value;
+      committing = true;
+      applyProperty(input.dataset.property, nextValue, { selection: renderedSelection })
+        .then((result) => {
+          committedValue = nextValue;
+          if (result?.selectionStillCurrent && PREVIEW_STYLE_PROPERTIES.has(input.dataset.property)) {
+            setTimeout(() => {
+              if (sameSelectionIdentity(renderedSelection)) {
+                previewPropertyInFrames(element.id, input.dataset.property, "");
+              }
+            }, 180);
+          }
+        })
+        .catch((error) => {
+          input.value = committedValue;
+          if (sameSelectionIdentity(renderedSelection)
+            && (["text", "enum"].includes(input.dataset.kind) || input.type === "number")) {
+            previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          }
+          handleActionError(error);
+        })
+        .finally(() => {
+          committing = false;
+        });
+    };
+    if (input.dataset.kind === "text") {
+      input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          input.value = committedValue;
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") commit();
+      });
+      input.addEventListener("blur", commit);
+    } else if (input.dataset.kind === "enum") {
+      input.addEventListener("change", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          input.value = committedValue;
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        }
+      });
+      input.addEventListener("blur", commit);
+    } else {
+      if (input.type === "number") {
+        input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value));
+      }
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          input.value = committedValue;
+          previewPropertyInFrames(element.id, input.dataset.property, committedValue);
+          return;
+        }
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        commit();
+      });
+      input.addEventListener("blur", commit);
+    }
+    if (input.dataset.kind !== "enum") input.addEventListener("change", commit);
+    if (input.type === "number") {
+      bindNumericScrub(input, [input.closest("[data-property-row], [data-layout-control]")?.querySelector("[data-scrub-label]")]);
+    }
+  }
+
+  for (const trigger of elements.propertyList.querySelectorAll("[data-color-property]")) {
+    trigger.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(trigger.dataset.colorProperty));
+    trigger.addEventListener("focus", () => setGeometryPropertyInSelection(trigger.dataset.colorProperty));
+    trigger.addEventListener("blur", () => setGeometryPropertyInSelection(null));
+    trigger.addEventListener("click", () => openColorPicker(trigger));
+  }
+  for (const input of elements.propertyList.querySelectorAll(".alignment-choice")) {
+    input.disabled = !editEnabled || (livePreview && !["alignItems", "justifyContent"].every((property) => element.editableProperties?.includes(property)));
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      applyAlignment(input.dataset.horizontal, input.dataset.vertical).catch(handleActionError);
+    });
+  }
+  if (!elements.colorPickerPopover.hidden) {
+    if (
+      canvas.colorPicker.elementId !== element.id
+      || !element.properties[canvas.colorPicker.property]
+    ) {
+      closeColorPicker();
+    } else {
+      canvas.colorPicker.trigger = elements.propertyList.querySelector(
+        `[data-color-property="${CSS.escape(canvas.colorPicker.property)}"]`,
+      );
+      requestAnimationFrame(positionColorPicker);
+    }
+  }
+}
+
+function updateScopeHint() {
+  const breakpoint = elements.breakpointScope.value || "base";
+  const element = elementForSelection();
+  const object = selectionObject(element);
+  const codeLabels = codeScopeLabels(element);
+  if (canvas.interactionMode !== "edit") {
+    elements.impactLabel.textContent = "交互模式";
+    elements.scopeHint.textContent = element && canvas.selection
+      ? "当前保留选中上下文，但页面点击会执行原本交互，Inspector 源码写入已关闭。"
+      : "当前页面可正常点击、输入和滚动；切换到编辑模式后再选择并修改元素。";
+    return;
+  }
+  if (!element || !canvas.selection) {
+    elements.impactLabel.textContent = "等待选择";
+    elements.scopeHint.textContent = "选择元素后，这里会说明修改会影响哪些内容和屏幕。";
+    return;
+  }
+  const breakpointDefinition = canvas.server?.breakpoints?.find((item) => item.id === breakpoint);
+  const screenDescription = breakpoint === "base"
+    ? "未单独设置专属样式的屏幕"
+    : `宽度达到 ${breakpointDefinition?.minWidth || 0}px，且未被更大断点覆盖的屏幕`;
+  const activeFrameWarning = activeFrameBreakpointWarning(element, breakpoint);
+  elements.impactLabel.textContent = codeLabels.instance;
+  const scopeMessage = `将只修改${object.current}，并在${screenDescription}中生效。写入前会自动验证实例隔离；无法隔离时停止修改。`;
+  elements.scopeHint.textContent = [scopeMessage, activeFrameWarning].filter(Boolean).join(" ");
+}
+
+async function applyProperty(property, value, { keepColorPicker = false, selection = canvas.selection } = {}) {
+  requireEditMode();
+  const element = elementForSelection(selection);
+  if (!element) throw new Error("请先选择一个元素。");
+  requireSourceServiceOnline();
+  elements.writeStatus.textContent = "正在保存修改…";
+  const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const breakpoint = ["textContent", "href", "target"].includes(property)
+    ? "base"
+    : effectivePropertyResolution(element, property, frame.width)?.breakpoint || activeBreakpoint(frame.width).id;
+  const next = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: element.sourceHash || canvas.server.sourceHash,
+      mappingRevision: element.mappingRevision,
+      locatorFingerprint: element.locatorFingerprint,
+      elementId: element.id,
+      property,
+      value,
+      runtimeValue: selection?.runtimeValue || null,
+      runtimeInstancePath: selection?.runtimePath || null,
+      breakpoint,
+      codeScope: "instance",
+      description: `${element.id}.${property} @ ${breakpoint}`,
+    }),
+  });
+  recordSourceOperation(next, `${element.id}.${property}`);
+  canvas.server = next;
+  const change = next.changes?.at(-1);
+  const selectionStillCurrent = sameSelectionIdentity(selection);
+  if (change?.changed && property === "textContent" && element.textSourceKind === "jsx-static-data" && selectionStillCurrent) {
+    canvas.selection.runtimeValue = String(value);
+  }
+  const nextElement = next.model?.elements?.find((candidate) => candidate.id === element.id) || element;
+  const frameEffect = ["textContent", "href", "target"].includes(property)
+    ? ""
+    : propertyFrameEffectMessage(nextElement, property, breakpoint);
+  elements.writeStatus.textContent = change?.changed
+    ? `已写入 ${change.beforeToken || "新建"} → ${change.afterToken}${frameEffect}`
+    : `${change?.afterToken || property} 已是当前值`;
+  if (selectionStillCurrent) {
+    renderInspector();
+    if (!keepColorPicker) closeColorPicker();
+    syncFramePreviews();
+    toast(elements.writeStatus.textContent);
+  }
+  return { selectionStillCurrent, selection: selectionIdentity(selection) };
+}
+
+async function applyAlignment(horizontal, vertical) {
+  requireEditMode();
+  requireSourceServiceOnline();
+  const element = elementForSelection();
+  if (!element || element.layout !== "flex") throw new Error("请先选择一个 Flex 容器。");
+  if (elements.codeScope.value !== "instance") return;
+  const breakpoint = elements.breakpointScope.value || "base";
+  const column = element.classes.includes("flex-col");
+  const updates = column
+    ? [
+        { property: "alignItems", value: horizontal },
+        { property: "justifyContent", value: vertical },
+      ]
+    : [
+        { property: "justifyContent", value: horizontal },
+        { property: "alignItems", value: vertical },
+      ];
+  elements.writeStatus.textContent = "正在写入布局对齐…";
+  const next = await requestJson("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: element.sourceHash || canvas.server.sourceHash,
+      mappingRevision: element.mappingRevision,
+      locatorFingerprint: element.locatorFingerprint,
+      updates: updates.map((update) => ({
+        elementId: element.id,
+        expectedHash: element.sourceHash,
+        mappingRevision: element.mappingRevision,
+        locatorFingerprint: element.locatorFingerprint,
+        ...update,
+        breakpoint,
+        codeScope: "instance",
+      })),
+      description: `${element.id}.alignment @ ${breakpoint}`,
+    }),
+  });
+  recordSourceOperation(next, `${element.id}.alignment`);
+  canvas.server = next;
+  const horizontalLabels = { start: "左对齐", center: "水平居中", end: "右对齐" };
+  const verticalLabels = { start: "上对齐", center: "垂直居中", end: "下对齐" };
+  elements.writeStatus.textContent = `已设置 ${horizontalLabels[horizontal]}、${verticalLabels[vertical]}`;
+  renderInspector();
+  syncFramePreviews();
+  toast(elements.writeStatus.textContent);
+}
+
+function normalizePixelValue(property, value) {
+  const definition = canvas.server.styleDefinitions[property] || {};
+  const minimum = Number(definition.min ?? 0);
+  const maximum = Number(definition.max ?? 9999);
+  const numeric = Number(value);
+  return Math.round(Math.max(minimum, Math.min(maximum, Number.isFinite(numeric) ? numeric : minimum)));
+}
+
+async function applyAbsoluteMove(data) {
+  requireEditMode();
+  requireSourceServiceOnline();
+  const element = canvas.server.model.elements.find((candidate) => candidate.id === data.targetId);
+  const entry = currentFrameEntry();
+  if (!element || !entry || element.layout !== "absolute") return;
+  const breakpoint = elements.breakpointScope.value || "base";
+  const updates = [];
+  for (const [positiveProperty, negativeProperty, delta] of [
+    ["left", "right", data.dx],
+    ["top", "bottom", data.dy],
+  ]) {
+    const property = element.properties[positiveProperty] ? positiveProperty : element.properties[negativeProperty] ? negativeProperty : null;
+    if (!property) continue;
+    const current = resolvedProperty(element, property, entry.frame.width)?.value || 0;
+    const direction = property === negativeProperty ? -1 : 1;
+    updates.push({
+      elementId: element.id,
+      property,
+      value: normalizePixelValue(property, Math.max(0, current + delta * direction)),
+      breakpoint,
+      codeScope: "instance",
+    });
+  }
+  if (!updates.length) return;
+  const next = await requestJson("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: canvas.server.sourceHash,
+      updates,
+      description: `拖动绝对定位元素 ${element.id}`,
+    }),
+  });
+  recordSourceOperation(next, `拖动绝对定位元素 ${element.id}`);
+  canvas.server = next;
+  elements.writeStatus.textContent = "绝对定位已写回源码";
+  renderInspector();
+  syncFramePreviews();
+  toast("位置已按 1px 精度写回源码");
+}
+
+async function applyGapDrag(data) {
+  requireEditMode();
+  requireSourceServiceOnline();
+  const element = canvas.server.model.elements.find((candidate) => candidate.id === data.targetId);
+  if (!element?.properties?.gap) return;
+  elements.codeScope.value = "instance";
+  const value = normalizePixelValue("gap", data.value);
+  const next = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: element.sourceHash || canvas.server.sourceHash,
+      mappingRevision: element.mappingRevision,
+      locatorFingerprint: element.locatorFingerprint,
+      elementId: element.id,
+      property: "gap",
+      value,
+      breakpoint: elements.breakpointScope.value || "base",
+      codeScope: "instance",
+      description: `拖动 ${element.id} 子元素间距`,
+    }),
+  });
+  recordSourceOperation(next, `拖动 ${element.id} 子元素间距`);
+  canvas.server = next;
+  elements.writeStatus.textContent = `Gap 已写回 ${value}px`;
+  renderInspector();
+  syncFramePreviews();
+  toast(`Gap 已写回 ${value}px`);
+}
+
+async function undo() {
+  const operation = canvas.history.undo.at(-1);
+  if (operation?.kind === "layout") {
+    restoreLayout(operation.before);
+    canvas.history.undo.pop();
+    canvas.history.redo.push(operation);
+    elements.writeStatus.textContent = `已撤销：${operation.description}`;
+    updateHistoryButtons();
+  } else {
+    requireSourceServiceOnline();
+    canvas.server = await requestJson("/api/undo", { method: "POST", body: "{}" });
+    if (operation?.kind === "source") {
+      canvas.history.undo.pop();
+      canvas.history.redo.push(operation);
+    }
+    elements.writeStatus.textContent = "已撤销上一次源码修改";
+    renderInspector();
+    syncFramePreviews();
+  }
+  toast("已撤销");
+}
+
+async function redo() {
+  const operation = canvas.history.redo.at(-1);
+  if (operation?.kind === "layout") {
+    restoreLayout(operation.after);
+    canvas.history.redo.pop();
+    canvas.history.undo.push(operation);
+    elements.writeStatus.textContent = `已重做：${operation.description}`;
+    updateHistoryButtons();
+  } else {
+    requireSourceServiceOnline();
+    canvas.server = await requestJson("/api/redo", { method: "POST", body: "{}" });
+    if (operation?.kind === "source") {
+      canvas.history.redo.pop();
+      canvas.history.undo.push(operation);
+    }
+    elements.writeStatus.textContent = "已重做源码事务";
+    renderInspector();
+    syncFramePreviews();
+  }
+  toast("已重做");
+}
+
+function handleActionError(error) {
+  elements.writeStatus.textContent = error.message;
+  if (error.code === "SOURCE_SERVICE_OFFLINE") {
+    markSourceServiceOffline();
+    elements.writeStatus.textContent = "源码写入已暂停；恢复连接前不会提交任何修改";
+  }
+  if (error.code === "SOURCE_CONFLICT" || error.code === "LIVE_MAPPING_STALE") {
+    if (error.code === "LIVE_MAPPING_STALE") clearSelection();
+    loadServerState({ preserveLayout: true, message: "检测到外部修改，已读取最新源码" }).catch(() => {});
+  }
+  toast(error.message);
+}
+
+function togglePopover(popover, force) {
+  for (const candidate of [elements.projectPopover, elements.addFramePopover, elements.addPagePopover]) {
+    if (candidate !== popover) candidate.hidden = true;
+  }
+  popover.hidden = force == null ? !popover.hidden : !force;
+  if (popover === elements.projectPopover) {
+    elements.projectButton.setAttribute("aria-expanded", String(!popover.hidden));
+  }
+}
+
+function addFrame(preset) {
+  const group = currentGroup();
+  if (!group) return;
+  const before = layoutSnapshot();
+  const right = group.frames.reduce((maximum, frame) => Math.max(maximum, frame.x + frame.width), 0);
+  const frame = createFrame(preset, right + 80);
+  frame.browsingRoute = group.route;
+  group.frames.push(frame);
+  canvas.activeFrameId = frame.id;
+  togglePopover(elements.addFramePopover, false);
+  renderCanvas();
+  recordLayoutOperation(before, `添加 ${frame.label} 视窗`);
+  renderInspector();
+  toast(`已添加 ${frame.label} · ${frame.width} × ${frame.height}`);
+}
+
+function duplicateCurrentPage() {
+  const group = currentGroup();
+  if (!group) return;
+  const before = layoutSnapshot();
+  const maxY = canvas.pageGroups.reduce((maximum, candidate) => {
+    const height = candidate.frames.reduce((frameMax, frame) => Math.max(frameMax, frame.y + frame.height), 0);
+    return Math.max(maximum, candidate.y + height);
+  }, 0);
+  canvas.pageCounter += 1;
+  const clone = {
+    ...group,
+    id: `page-group-${canvas.pageCounter}`,
+    title: `${group.title} Copy`,
+    y: maxY + 190,
+    frames: group.frames.map((frame) => createFrame({
+      label: frame.label,
+      width: frame.width,
+      height: frame.height,
+    }, frame.x)),
+  };
+  canvas.pageGroups.push(clone);
+  canvas.activePageGroupId = clone.id;
+  canvas.activeFrameId = clone.frames[0].id;
+  togglePopover(elements.addPagePopover, false);
+  renderCanvas();
+  recordLayoutOperation(before, "复制当前页面组");
+  fitCanvas();
+  renderInspector();
+  toast("已复制当前页面组");
+}
+
+function addPageFromRoute() {
+  const route = elements.pageRouteInput.value.trim();
+  if (!route.startsWith("/") || route.startsWith("//") || route.includes("://")) {
+    toast("请输入当前项目内以 / 开头的页面路径");
+    return;
+  }
+  let page = canvas.server.pages.find((candidate) => candidate.route === route);
+  if (!page && canvas.server.project.mode === "live") {
+    page = { id: `live-route-${route}`, title: route === "/" ? "Home" : route, route };
+    canvas.server.pages.push(page);
+    renderProject();
+  }
+  if (!page) {
+    toast("当前项目尚未发现这个路由");
+    return;
+  }
+  const before = layoutSnapshot();
+  const maxY = canvas.pageGroups.reduce((maximum, candidate) => {
+    const height = candidate.frames.reduce((frameMax, frame) => Math.max(frameMax, frame.y + frame.height), 0);
+    return Math.max(maximum, candidate.y + height);
+  }, 0);
+  const group = createDefaultGroup(page, maxY + 190);
+  canvas.pageGroups.push(group);
+  canvas.activePageGroupId = group.id;
+  canvas.activeFrameId = group.frames.at(-1).id;
+  togglePopover(elements.addPagePopover, false);
+  renderProject();
+  renderCanvas();
+  recordLayoutOperation(before, `添加页面 ${route}`);
+  fitCanvas();
+  renderInspector();
+}
+
+function renderProject() {
+  elements.projectName.textContent = canvas.server.project.name;
+  elements.projectPopoverName.textContent = canvas.server.project.name;
+  elements.projectPath.textContent = canvas.server.project.path;
+  elements.projectPathInput.value = canvas.server.project.path;
+  rememberProjectInUrl(canvas.server.project.path);
+  const runtime = canvas.server.project.runtime;
+  elements.projectRuntimeStatus.textContent = canvas.server.project.mode === "live"
+    ? `${runtime.framework.label} · ${runtime.packageManager} · ${runtime.mapping?.status === "ready" ? `源码映射 ${runtime.mapping.editableElementCount}/${runtime.mapping.elementCount}` : "只读预览"} · ${runtime.baseUrl}`
+    : "Fixture 验证模式 · 确定性源码写回";
+  elements.projectRuntimeStatus.dataset.mode = canvas.server.project.mode;
+  elements.connectionStatus.textContent = canvas.server.project.mode === "live"
+    ? runtime.mapping?.status === "ready"
+      ? `真实项目已连接 · 源码映射就绪`
+      : `真实项目已连接 · ${runtime.framework.label} · 只读`
+    : "源码服务已连接";
+  renderRouteNavigation();
+  elements.pageList.innerHTML = canvas.server.pages.map((page) => `
+    <button type="button" data-page-route="${escapeHtml(page.route)}">
+      <span>${escapeHtml(page.title)}</span>
+      <code>${escapeHtml(page.route)}</code>
+    </button>
+  `).join("");
+  for (const button of elements.pageList.querySelectorAll("[data-page-route]")) {
+    button.addEventListener("click", () => {
+      elements.pageRouteInput.value = button.dataset.pageRoute;
+      togglePopover(elements.projectPopover, false);
+      togglePopover(elements.addPagePopover, true);
+    });
+  }
+}
+
+async function importProject() {
+  const projectDir = elements.projectPathInput.value.trim();
+  if (!projectDir) throw new Error("请输入项目路径。");
+  const originalText = elements.importProjectButton.textContent;
+  elements.importProjectButton.disabled = true;
+  elements.importProjectButton.textContent = "启动中…";
+  try {
+    canvas.server = await requestJson("/api/project", {
+      method: "POST",
+      body: JSON.stringify({ projectDir }),
+    });
+    canvas.selection = null;
+    canvas.frameTrees.clear();
+    canvas.expandedLayers.clear();
+    restoreProjectPreferences();
+    initializePageGroups();
+    resetOperationHistory();
+    renderProject();
+    renderCanvas();
+    fitCanvas();
+    renderInspector();
+    renderLayerNavigator();
+    togglePopover(elements.projectPopover, false);
+    toast(canvas.server.project.mode === "live" ? "真实项目已启动并挂载" : "Fixture 项目已挂载到画布");
+  } finally {
+    elements.importProjectButton.disabled = false;
+    elements.importProjectButton.textContent = originalText;
+  }
+}
+
+async function pickProject() {
+  elements.pickProjectButton.disabled = true;
+  elements.pickProjectButton.textContent = "启动中…";
+  try {
+    canvas.server = await requestJson("/api/project/pick", {
+      method: "POST",
+      body: "{}",
+    });
+    canvas.selection = null;
+    canvas.frameTrees.clear();
+    canvas.expandedLayers.clear();
+    restoreProjectPreferences();
+    initializePageGroups();
+    resetOperationHistory();
+    renderProject();
+    renderCanvas();
+    fitCanvas();
+    renderInspector();
+    renderLayerNavigator();
+    togglePopover(elements.projectPopover, false);
+    toast(canvas.server.project.mode === "live" ? "真实项目已启动并挂载" : "Fixture 项目已挂载到画布");
+  } finally {
+    elements.pickProjectButton.disabled = false;
+    elements.pickProjectButton.textContent = "选择文件夹";
+  }
+}
+
+function openHandoff() {
+  if (!elements.handoffDialog.open) elements.handoffDialog.showModal();
+}
+
+async function prepareHandoff() {
+  const entry = currentFrameEntry();
+  const result = await requestJson("/api/handoff", {
+    method: "POST",
+    body: JSON.stringify({
+      annotation: elements.handoffAnnotation.value,
+      elementId: canvas.selection?.elementId,
+      page: currentGroup() ? { title: currentGroup().title, route: currentGroup().route } : null,
+      frame: entry ? {
+        id: entry.frame.id,
+        label: entry.frame.label,
+        width: entry.frame.width,
+        height: entry.frame.height,
+        breakpoint: activeBreakpoint(entry.frame.width).id,
+      } : null,
+    }),
+  });
+  elements.handoffPreview.textContent = result.prompt;
+  try {
+    await navigator.clipboard.writeText(`${result.prompt}\n\n${JSON.stringify(result.handoff, null, 2)}`);
+    toast("Codex 交接内容已复制");
+  } catch {
+    toast("交接内容已生成，请从窗口中复制");
+  }
+}
+
+function connectSourceEvents() {
+  canvas.eventSource?.close();
+  const eventSource = new EventSource("/api/events");
+  canvas.eventSource = eventSource;
+  eventSource.onmessage = async (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.type === "connected") {
+      if (!sourceServiceOnline()) await reconnectSourceService();
+      return;
+    }
+    if (payload.type === "project-changing") {
+      elements.connectionStatus.textContent = `正在切换到 ${payload.projectDir.split(/[\\/]/).at(-1)}…`;
+      elements.importProjectButton.disabled = true;
+      elements.pickProjectButton.disabled = true;
+      return;
+    }
+    if (payload.type === "project-change-error") {
+      elements.connectionStatus.textContent = "项目切换失败，继续保留当前项目";
+      updateSourceServiceControls();
+      toast(payload.error || "项目切换失败");
+      return;
+    }
+    if (payload.type === "project-changed") {
+      closeColorPicker();
+      canvas.selection = null;
+      resetOperationHistory();
+      await loadServerState({ preserveLayout: false });
+      updateSourceServiceControls();
+      toast(`已切换到 ${payload.projectDir.split(/[\\/]/).at(-1)}`);
+      return;
+    }
+    if (payload.type === "source-error") {
+      elements.connectionStatus.textContent = "源码映射更新失败";
+      toast(payload.error || "源码映射更新失败");
+      return;
+    }
+    if (payload.type === "pages-changed") {
+      await loadServerState({ preserveLayout: true });
+      toast("页面目录已根据源码更新");
+      return;
+    }
+    if (payload.type !== "source-changed") return;
+    if (canvas.server?.sourceHash === payload.sourceHash) return;
+    if (payload.origin === "external") {
+      discardSourceOperations();
+      if (payload.mappingInvalidated) {
+        closeColorPicker();
+        canvas.selection = null;
+        canvas.frameTrees.clear();
+        canvas.expandedLayers.clear();
+      }
+    }
+    await loadServerState({ preserveLayout: true });
+    if (payload.origin === "external") {
+      toast(payload.mappingInvalidated
+        ? "检测到外部保存，源码定位已重建，请重新选择元素"
+        : "检测到外部保存，画布已实时更新");
+    }
+  };
+  eventSource.onerror = () => {
+    markSourceServiceOffline();
+  };
+}
+
+async function loadServerState({ preserveLayout = false, restoreRequestedProject = false, message } = {}) {
+  let state = await requestJson("/api/state");
+  const projectPath = restoreRequestedProject ? requestedProjectPath() : "";
+  if (projectPath && state.project.path !== projectPath) {
+    state = await requestJson("/api/project", {
+      method: "POST",
+      body: JSON.stringify({ projectDir: projectPath }),
+    });
+  }
+  canvas.server = state;
+  if (!preserveLayout) {
+    canvas.frameTrees.clear();
+    canvas.expandedLayers.clear();
+    restoreProjectPreferences();
+  }
+  if (!preserveLayout || canvas.pageGroups.length === 0) initializePageGroups();
+  renderProject();
+  if (preserveLayout) reconcileCanvasLayout();
+  else renderCanvas();
+  renderInspector();
+  renderLayerNavigator();
+  if (preserveLayout) syncFramePreviews();
+  document.body.dataset.ready = "true";
+  markSourceServiceOnline();
+  elements.connectionStatus.textContent = state.project.mode === "live"
+    ? state.project.mapping?.status === "ready"
+      ? "真实项目已连接 · 源码映射就绪"
+      : `真实项目已连接 · ${state.project.runtime.framework.label} · 只读`
+    : "源码服务已连接";
+  if (message) {
+    elements.writeStatus.textContent = message;
+    toast(message);
+  }
+  return state;
+}
+
+function bindCanvasPanAndZoom() {
+  elements.canvasViewport.dataset.tool = canvas.activeTool;
+  elements.canvasViewport.addEventListener("pointerdown", (event) => {
+    if (canvas.interactionCount > 0 && !canvas.panning) resetInteractionState();
+    const shouldPan = event.button === 1 || canvas.activeTool === "hand" || canvas.spacePressed;
+    if (!shouldPan) {
+      const blankTarget = event.target === elements.canvasViewport
+        || event.target === elements.canvasWorld
+        || event.target.classList?.contains("page-group");
+      if (event.button === 0 && canvas.activeTool === "select" && blankTarget) clearSelection();
+      return;
+    }
+    event.preventDefault();
+    const point = pointerScreenPoint(event);
+    beginCanvasPan(point.x, point.y);
+  });
+  addEventListener("pointermove", (event) => {
+    const point = pointerScreenPoint(event);
+    updateCanvasPan(point.x, point.y);
+  });
+  addEventListener("pointerup", endCanvasPan);
+  addEventListener("pointercancel", endCanvasPan);
+  elements.canvasViewport.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    zoomFromWheel(event.deltaY, event.clientX, event.clientY, event.deltaMode);
+  }, { passive: false });
+}
+
+function bindInspectorDrag() {
+  let drag = null;
+  let dragFrame = null;
+  let pendingPosition = null;
+  const flushPosition = () => {
+    dragFrame = null;
+    if (!pendingPosition) return;
+    elements.inspectorPanel.style.left = `${pendingPosition.left}px`;
+    elements.inspectorPanel.style.top = `${pendingPosition.top}px`;
+  };
+  elements.inspectorDragHandle.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("button")) return;
+    const rect = elements.inspectorPanel.getBoundingClientRect();
+    elements.inspectorPanel.style.left = `${rect.left}px`;
+    elements.inspectorPanel.style.top = `${rect.top}px`;
+    elements.inspectorPanel.style.right = "auto";
+    elements.inspectorPanel.style.bottom = "auto";
+    elements.inspectorPanel.style.height = `${rect.height}px`;
+    drag = { startX: event.clientX, startY: event.clientY, left: rect.left, top: rect.top };
+    setInteracting(true);
+    event.preventDefault();
+  });
+  addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const left = Math.max(8, Math.min(innerWidth - elements.inspectorPanel.offsetWidth - 8, drag.left + event.clientX - drag.startX));
+    const top = Math.max(8, Math.min(innerHeight - 80, drag.top + event.clientY - drag.startY));
+    pendingPosition = { left, top };
+    if (dragFrame == null) dragFrame = requestAnimationFrame(flushPosition);
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    if (dragFrame != null) cancelAnimationFrame(dragFrame);
+    flushPosition();
+    drag = null;
+    setInteracting(false);
+  };
+  addEventListener("pointerup", endDrag);
+  addEventListener("pointercancel", endDrag);
+}
+
+function bindControls() {
+  for (const button of document.querySelectorAll("[data-interaction-mode]")) {
+    button.addEventListener("click", () => setInteractionMode(button.dataset.interactionMode));
+  }
+  for (const button of document.querySelectorAll("[data-tool]")) {
+    button.addEventListener("click", () => {
+      canvas.activeTool = button.dataset.tool;
+      elements.canvasViewport.dataset.tool = canvas.activeTool;
+      document.querySelectorAll("[data-tool]").forEach((candidate) => candidate.classList.toggle("is-active", candidate === button));
+    });
+  }
+  elements.projectButton.addEventListener("click", () => togglePopover(elements.projectPopover));
+  elements.routeBackButton.addEventListener("click", () => navigateActiveFrameHistory(-1));
+  elements.routeForwardButton.addEventListener("click", () => navigateActiveFrameHistory(1));
+  elements.addFrameButton.addEventListener("click", () => togglePopover(elements.addFramePopover));
+  elements.addPageButton.addEventListener("click", () => togglePopover(elements.addPagePopover));
+  elements.refreshButton.addEventListener("click", () => {
+    if (!canvas.activeFrameId) return;
+    refreshFrames([canvas.activeFrameId]);
+    toast("当前视窗已刷新");
+  });
+  elements.undoButton.addEventListener("click", () => undo().catch(handleActionError));
+  elements.redoButton.addEventListener("click", () => redo().catch(handleActionError));
+  elements.zoomOutButton.addEventListener("click", () => setScale(canvas.transform.scale - 0.1));
+  elements.zoomInButton.addEventListener("click", () => setScale(canvas.transform.scale + 0.1));
+  elements.zoomLabel.addEventListener("click", fitCanvas);
+  elements.fitButton.addEventListener("click", fitCanvas);
+  elements.breakpointScope.addEventListener("change", () => {
+    updateScopeHint();
+    renderInspector();
+  });
+  elements.collapseInspectorButton.addEventListener("click", () => {
+    closeColorPicker();
+    const collapsed = elements.inspectorPanel.classList.toggle("is-collapsed");
+    elements.collapseInspectorButton.textContent = collapsed ? "+" : "−";
+  });
+  elements.collapseLayerPanelButton.addEventListener("click", () => {
+    canvas.layerPanelCollapsed = !canvas.layerPanelCollapsed;
+    elements.layerPanel.classList.toggle("is-collapsed", canvas.layerPanelCollapsed);
+    elements.collapseLayerPanelButton.textContent = canvas.layerPanelCollapsed ? ">" : "−";
+    elements.collapseLayerPanelButton.setAttribute(
+      "aria-label",
+      canvas.layerPanelCollapsed ? "展开导航器" : "折叠导航器",
+    );
+    writeStoredPreference("layer-panel-collapsed", canvas.layerPanelCollapsed);
+  });
+  elements.navigatorPagesTab.addEventListener("click", () => setNavigatorTab("pages"));
+  elements.navigatorLayersTab.addEventListener("click", () => setNavigatorTab("layers"));
+  for (const button of document.querySelectorAll("[data-close-popover]")) {
+    button.addEventListener("click", () => togglePopover(document.getElementById(button.dataset.closePopover), false));
+  }
+  for (const button of document.querySelectorAll("[data-frame-preset]")) {
+    button.addEventListener("click", () => addFrame(FRAME_PRESETS[button.dataset.framePreset]));
+  }
+  elements.addCustomFrameButton.addEventListener("click", () => addFrame({
+    label: "Custom",
+    width: Number(elements.customFrameWidth.value),
+    height: Number(elements.customFrameHeight.value),
+  }));
+  elements.duplicatePageButton.addEventListener("click", duplicateCurrentPage);
+  elements.createPageButton.addEventListener("click", addPageFromRoute);
+  elements.importProjectButton.addEventListener("click", () => importProject().catch(handleActionError));
+  elements.pickProjectButton.addEventListener("click", () => pickProject().catch(handleActionError));
+  elements.reconnectSourceButton.addEventListener("click", () => reconnectSourceService({ manual: true }));
+  elements.openHandoffButton.addEventListener("click", openHandoff);
+  elements.annotationButton.addEventListener("click", openHandoff);
+  elements.prepareHandoffButton.addEventListener("click", () => prepareHandoff().catch(handleActionError));
+  elements.colorPickerCloseButton.addEventListener("click", closeColorPicker);
+  elements.colorApplyButton.addEventListener("click", () => {
+    try {
+      const value = setIroColor(elements.colorHexInput.value);
+      commitColorValue(value).catch(handleActionError);
+    } catch (error) {
+      handleActionError(error);
+    }
+  });
+  elements.colorHexInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") elements.colorApplyButton.click();
+  });
+  for (const input of [elements.colorHue, elements.colorSaturation, elements.colorBrightness, elements.colorAlpha]) {
+    input.addEventListener("input", previewColorChannels);
+    input.addEventListener("change", commitColorChannels);
+    bindNumericScrub(input, [input.closest("label")?.querySelector("span")]);
+  }
+  for (const input of [elements.customFrameWidth, elements.customFrameHeight]) {
+    bindNumericScrub(input, [input.closest("label")?.querySelector("span")]);
+  }
+  addEventListener("pointerdown", (event) => {
+    if (
+      elements.colorPickerPopover.hidden
+      || elements.colorPickerPopover.contains(event.target)
+      || canvas.colorPicker.trigger?.contains(event.target)
+    ) return;
+    closeColorPicker();
+  });
+
+  addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !elements.colorPickerPopover.hidden) {
+      event.preventDefault();
+      closeColorPicker();
+      return;
+    }
+    if (event.target.matches("input, textarea, select")) return;
+    if (event.code === "Space") {
+      event.preventDefault();
+      setSpacePanPressed(true);
+    }
+    if (event.key === "Escape" && canvas.selection) {
+      if (canvas.selection.depth > 0) selectFromPath(canvas.selection.frameId, canvas.selection.path, canvas.selection.depth - 1);
+      else clearSelection();
+    }
+    if (event.key.toLowerCase() === "h") document.querySelector('[data-tool="hand"]').click();
+    if (event.key.toLowerCase() === "v") document.querySelector('[data-tool="select"]').click();
+    if (event.key.toLowerCase() === "d") {
+      setInteractionMode(canvas.interactionMode === "edit" ? "interact" : "edit");
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      (event.shiftKey ? redo() : undo()).catch(handleActionError);
+    }
+  });
+  addEventListener("keyup", (event) => {
+    if (event.code === "Space") setSpacePanPressed(false);
+  });
+  addEventListener("message", handleFrameMessage);
+  addEventListener("blur", resetInteractionState);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) resetInteractionState();
+  });
+  addEventListener("resize", () => {
+    applyTransform();
+    positionColorPicker();
+  });
+}
+
+bindCanvasPanAndZoom();
+bindInspectorDrag();
+bindControls();
+
+try {
+  setSourceServiceStatus("connecting");
+  await loadServerState({ restoreRequestedProject: true });
+  fitCanvas();
+  connectSourceEvents();
+} catch (error) {
+  markSourceServiceOffline();
+  toast(SOURCE_SERVICE_OFFLINE_MESSAGE);
+}
