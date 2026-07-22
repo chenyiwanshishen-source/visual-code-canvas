@@ -275,6 +275,7 @@ export function bridgeSource() {
       columnGap: pixel(computed.columnGap),
       backgroundColor: normalizeCssColorToHex(computed.backgroundColor),
       fontSize: pixel(computed.fontSize),
+      color: normalizeCssColorToHex(computed.color),
       alignItems: enumValue(computed.alignItems),
       justifyContent: enumValue(computed.justifyContent),
     };
@@ -661,7 +662,7 @@ export function bridgeSource() {
     if (event.data?.type === "vcc:preview-style") {
       const id = event.data.elementId || null;
       const property = String(event.data.property || "");
-      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontSize", "alignItems", "justifyContent"]);
+      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontSize", "color", "alignItems", "justifyContent"]);
       if (!id || !allowed.has(property)) return;
       messageTargets(event.data).forEach((element) => {
         element.style[property] = String(event.data.value ?? "");

@@ -537,6 +537,13 @@ function propertiesForElement(node, classes, {
     properties.backgroundColor ||= emptyStyleProperty(STYLE_DEFINITIONS.backgroundColor);
     properties.fontSize ||= emptyStyleProperty(STYLE_DEFINITIONS.fontSize);
   }
+  const unresolvedColorToken = classes.find((fullToken) => {
+    const parsed = splitResponsiveToken(fullToken);
+    return /^text-\[(?:currentColor|inherit|initial|unset)\]$/i.test(parsed.token);
+  }) || null;
+  if (textAnalysis.property && !properties.color) {
+    properties.color = emptyStyleProperty(STYLE_DEFINITIONS.color);
+  }
   if (layout === "flex") {
     properties.alignItems ||= emptyStyleProperty(STYLE_DEFINITIONS.alignItems);
     properties.justifyContent ||= emptyStyleProperty(STYLE_DEFINITIONS.justifyContent);
@@ -557,6 +564,12 @@ function propertiesForElement(node, classes, {
     textReadOnlyReason: textAnalysis.readOnlyReason,
     hrefReadOnlyReason: hrefAnalysis.readOnlyReason,
     targetReadOnlyReason: targetAnalysis.readOnlyReason,
+    colorReadOnlyReason: unresolvedColorToken
+      ? createReadOnlyReason(
+          "UNSUPPORTED_ADAPTER",
+          `文字颜色来自 ${unresolvedColorToken}；当前值依赖级联语义，暂不创建覆盖。`,
+        )
+      : null,
     layout,
     properties,
   };
@@ -1866,6 +1879,7 @@ function liveModelFromAnalysis(source, analysis, {
           if (property === "textContent") return Boolean(details.editableText);
           if (property === "href") return Boolean(details.editableHref && entry.hrefLocatorIndependent);
           if (property === "target") return Boolean(details.editableTarget);
+          if (property === "color" && details.colorReadOnlyReason) return false;
           return styleWritable
             && propertyTokenSource(property, details.properties[property]) !== "css-variable";
         })
@@ -1933,6 +1947,8 @@ function liveModelFromAnalysis(source, analysis, {
             ? hrefReadOnlyReason
             : property === "target"
               ? details.targetReadOnlyReason
+              : property === "color"
+                ? details.colorReadOnlyReason || repeatStyleSafetyReason
               : repeatStyleSafetyReason,
       })]));
     const propertyBoundaryDecisions = Object.fromEntries(Object.keys(details.properties).map((property) => {
@@ -2876,6 +2892,7 @@ function inlineStyle(element, width) {
     columnGap: styleValue(element, "columnGap", width) != null ? `${styleValue(element, "columnGap", width)}px` : undefined,
     borderRadius: styleValue(element, "borderRadius", width) != null ? `${styleValue(element, "borderRadius", width)}px` : undefined,
     background: styleValue(element, "backgroundColor", width) || undefined,
+    color: styleValue(element, "color", width) || colorFromClass(classes, "text", classes.includes("text-white") ? "#ffffff" : undefined),
     left: styleValue(element, "left", width) != null ? `${styleValue(element, "left", width)}px` : undefined,
     right: styleValue(element, "right", width) != null ? `${styleValue(element, "right", width)}px` : undefined,
     top: styleValue(element, "top", width) != null ? `${styleValue(element, "top", width)}px` : undefined,
@@ -2888,7 +2905,6 @@ function inlineStyle(element, width) {
     paddingRight: styleValue(element, "paddingRight", width) != null ? `${styleValue(element, "paddingRight", width)}px` : undefined,
     paddingTop: styleValue(element, "paddingTop", width) != null ? `${styleValue(element, "paddingTop", width)}px` : undefined,
     paddingBottom: styleValue(element, "paddingBottom", width) != null ? `${styleValue(element, "paddingBottom", width)}px` : undefined,
-    color: colorFromClass(classes, "text", classes.includes("text-white") ? "#ffffff" : undefined),
     fontSize: styleValue(element, "fontSize", width) != null ? `${styleValue(element, "fontSize", width)}px` : classes.includes("text-xs") ? "12px" : classes.includes("text-sm") ? "14px" : classes.includes("text-xl") ? "20px" : undefined,
     fontWeight: classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined,
     lineHeight: classes.includes("leading-6") ? "24px" : undefined,

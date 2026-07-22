@@ -56,6 +56,7 @@ if (
   !generatedBridgeSource.includes("function normalizeCssColorToHex")
   || generatedBridgeSource.includes("match(/[d.]+/g)")
   || !generatedBridgeSource.includes("backgroundColor: normalizeCssColorToHex(computed.backgroundColor)")
+  || !generatedBridgeSource.includes("color: normalizeCssColorToHex(computed.color)")
 ) {
   throw new Error("The generated live Bridge must preserve CSS color normalization.");
 }
@@ -762,6 +763,7 @@ if (
     "columnGap",
     "backgroundColor",
     "fontSize",
+    "color",
     "alignItems",
     "justifyContent",
   ])
@@ -797,6 +799,18 @@ if (
   || extendedFontElement?.properties?.fontSize?.scopes?.xl?.value !== 128
 ) {
   throw new Error("The standard Tailwind 5xl-9xl font scale was not parsed into real pixel values.");
+}
+
+const unresolvedForegroundModel = parseLiveSourceModel(`export function CurrentColorIcon() {
+  return <span className="text-[currentColor]">Current</span>;
+}`, { relativePath: "src/CurrentColorIcon.tsx" });
+const unresolvedForegroundElement = unresolvedForegroundModel.elements[0];
+if (
+  unresolvedForegroundElement?.editableProperties?.includes("color")
+  || unresolvedForegroundElement?.propertyReadOnlyReasons?.color?.code !== "UNSUPPORTED_ADAPTER"
+  || unresolvedForegroundElement?.propertyBoundaryDecisions?.color?.result !== "UNSUPPORTED"
+) {
+  throw new Error("currentColor must remain outside deterministic foreground-color writeback.");
 }
 
 const spacingBoundarySource = `export function SpacingBoundary() {
@@ -1002,6 +1016,8 @@ try {
     || !appSource.includes("function normalizeColorInput(value)")
     || !appSource.includes("normalizeCssColorToHex(value) || normalizeHexInput(value)")
     || !appSource.includes("const colorValue = normalizeColorInput(value) || value")
+    || !appSource.includes('"fontSize", "color", "alignItems"')
+    || !appSource.includes('color: value("color") || ""')
     || !appSource.includes('type: "vcc:set-geometry-property"')
     || !appSource.includes('input.addEventListener("focus", () => setGeometryPropertyInSelection')
     || !appSource.includes('if (event.key === "Escape")')
@@ -1039,8 +1055,12 @@ try {
     throw new Error("Flex alignment properties were not exposed for deterministic editing.");
   }
   const titleElement = initial.model.elements.find((element) => element.id === "title");
-  if (!titleElement?.properties.textContent || !titleElement?.properties.fontSize) {
-    throw new Error("Static JSX text and font-size properties were not exposed.");
+  if (
+    !titleElement?.properties.textContent
+    || !titleElement?.properties.fontSize
+    || titleElement?.properties.color?.scopes?.base?.value !== "#0f172a"
+  ) {
+    throw new Error("Static JSX text, font-size, and foreground-color properties were not exposed.");
   }
   const buttonElement = initial.model.elements.find((element) => element.id === "primaryAction");
   if (!buttonElement?.properties.paddingX || !buttonElement?.properties.paddingY) {
@@ -1266,10 +1286,32 @@ try {
     throw new Error("Arbitrary HEX color did not round-trip through the source model.");
   }
 
-  const moved = await json("/api/styles", {
+  const foregroundColor = await json("/api/style", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: color.sourceHash,
+      elementId: "title",
+      property: "color",
+      value: "#ff3366",
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (
+    !foregroundColor.source.includes("text-2xl font-semibold text-[#ff3366]")
+    || foregroundColor.source.includes("text-slate-900")
+  ) {
+    throw new Error("Foreground text color writeback failed.");
+  }
+  const reparsedTitle = foregroundColor.model.elements.find((element) => element.id === "title");
+  if (reparsedTitle?.properties.color?.scopes.base?.value !== "#ff3366") {
+    throw new Error("Foreground text color did not round-trip through the source model.");
+  }
+
+  const moved = await json("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: foregroundColor.sourceHash,
       description: "Move absolute badge",
       updates: [
         { elementId: "badge", property: "right", value: 8, breakpoint: "base", codeScope: "instance" },
@@ -1956,6 +1998,7 @@ server.listen(port, "127.0.0.1");
       "two-axis-flex-alignment-writeback",
       "in-dom-iro-color-picker",
       "arbitrary-hex-alpha-writeback",
+      "foreground-color-writeback-currentcolor-safety",
       "absolute-position-writeback",
       "undo-redo",
       "external-conflict-protection",

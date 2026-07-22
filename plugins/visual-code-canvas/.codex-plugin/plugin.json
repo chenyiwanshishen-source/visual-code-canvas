@@ -1,6 +1,6 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.1.0+codex.20260722160920",
+  "version": "0.1.0+codex.20260722163800",
   "description": "Edit the selected live React instance directly while keeping source ownership and execution routing internal.",
   "author": {
     "name": "Local developer"

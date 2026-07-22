@@ -451,6 +451,7 @@ export const STYLE_DEFINITIONS = {
   columnGap: runtimeDefinition({ id: "layout.column-gap", property: "columnGap", label: "列间距", group: "layout", kind: "number", prefix: "gap-x", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   borderRadius: runtimeDefinition({ id: "border.radius", property: "borderRadius", label: "圆角", group: "border", kind: "number", prefix: "rounded", values: RADIUS_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   fontSize: runtimeDefinition({ id: "typography.font-size", property: "fontSize", label: "字号", group: "typography", kind: "number", prefix: "text", values: FONT_SIZE_VALUES, defaultValue: 16, liveWritable: true, min: 0, max: 9999, step: 1 }),
+  color: runtimeDefinition({ id: "typography.color", property: "color", label: "文字颜色", group: "typography", kind: "color", prefix: "text", values: COLOR_VALUES, defaultValue: "#0f172a", liveWritable: true }),
   left: runtimeDefinition({ id: "position.left", property: "left", label: "Left", group: "position", kind: "number", prefix: "left", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   right: runtimeDefinition({ id: "position.right", property: "right", label: "Right", group: "position", kind: "number", prefix: "right", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   top: runtimeDefinition({ id: "position.top", property: "top", label: "Top", group: "position", kind: "number", prefix: "top", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
@@ -486,6 +487,7 @@ const LIVE_PROPERTY_ORDER = [
   "columnGap",
   "backgroundColor",
   "fontSize",
+  "color",
   "alignItems",
   "justifyContent",
 ];

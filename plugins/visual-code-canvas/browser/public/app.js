@@ -137,7 +137,7 @@ const FRAME_RESIZE_STEP = 1;
 const SOURCE_RECONNECT_DELAY_MS = 1_200;
 const SOURCE_SERVICE_OFFLINE_MESSAGE = "源码服务已断开，已停止写入并正在重连";
 const PREVIEW_STYLE_PROPERTIES = new Set([
-  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "alignItems", "justifyContent",
+  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "color", "alignItems", "justifyContent",
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "marginTop", "marginRight", "marginBottom", "marginLeft",
   "rowGap", "columnGap",
@@ -1112,6 +1112,7 @@ const PROPERTY_TAILWIND_PATTERNS = {
   gap: /^gap-(?:\d+|\[.+\])$/,
   backgroundColor: /^bg-.+/,
   fontSize: /^text-(?:xs|sm|base|lg|[2-9]?xl|\[.+\])$/,
+  color: /^text-(?:black|white|transparent|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|\[#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\])$/,
   alignItems: /^items-.+/,
   justifyContent: /^justify-.+/,
 };
@@ -1843,6 +1844,7 @@ function previewElementsForFrame(frame) {
         borderRadius: previewPixel(value("borderRadius")),
         background: value("backgroundColor") || "",
         fontSize: previewPixel(value("fontSize")),
+        color: value("color") || "",
         left: previewPixel(value("left")),
         right: previewPixel(value("right")),
         top: previewPixel(value("top")),
