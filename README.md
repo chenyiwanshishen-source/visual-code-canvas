@@ -9,7 +9,7 @@ Visual Code Canvas（可视化代码画布）是一个面向 React、Next.js 与
 - 运行真实 Vite React 与 Next.js App Router 项目。
 - 在多个响应式 Frame 中渲染同一份页面源码。
 - 建立 DOM 实例、组件调用位置与 JSX/TSX 源码之间的映射。
-- 读取并编辑静态文字、链接、间距、圆角、背景、字号和对齐等明确属性。
+- 读取并编辑静态文字、链接、间距、圆角、背景、字体族、字号、字重、行高、字间距、文字颜色和对齐等明确属性。
 - 将静态 Tailwind 修改作为局部文本变更写回原项目。
 - 提供实时 Preview、HMR、Diff、Undo 与 Redo。
 - 使用源码 Hash、AST Locator、`mappingRevision` 和实例身份阻止过期或歧义写入。

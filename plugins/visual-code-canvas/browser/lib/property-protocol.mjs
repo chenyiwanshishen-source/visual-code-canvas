@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-export const PROPERTY_PROTOCOL_VERSION = 4;
+import {
+  ELEMENT_FAMILIES,
+  TEXT_CAPABLE_ELEMENT_FAMILIES,
+  elementFamilyForTag,
+  targetKindForProperty,
+} from "../public/selection-targets.js";
+
+export const PROPERTY_PROTOCOL_VERSION = 5;
 
 export const BOUNDARY_RESULTS = [
   "DIRECT",
@@ -54,6 +61,10 @@ export const PropertyDefinitionSchema = z.object({
   }),
   sourceAdapters: z.array(z.string().min(1)).min(1),
   supportedContexts: z.array(z.string().min(1)).min(1),
+  allowedTargetKinds: z.array(z.enum(["element", "text", "component"])).min(1),
+  allowedElementFamilies: z.array(z.enum(ELEMENT_FAMILIES)).min(1),
+  ownership: z.enum(["self", "text-presentation-owner", "parent-layout", "inherited"]),
+  inheritance: z.enum(["none", "computed-on-target", "from-ancestor"]),
   fixtureWritable: z.boolean(),
   liveWritable: z.boolean(),
   maturity: z.enum(["fixture", "live"]),
@@ -315,6 +326,12 @@ const FONT_WEIGHT_VALUES = new Map([
   ["700", "bold"], ["800", "extrabold"], ["900", "black"],
 ]);
 
+const FONT_FAMILY_VALUES = new Map([
+  ["sans-serif", "sans"],
+  ["serif", "serif"],
+  ["monospace", "mono"],
+]);
+
 const LINE_HEIGHT_VALUES = new Map([
   [12, "3"], [16, "4"], [20, "5"], [24, "6"], [28, "7"],
   [32, "8"], [36, "9"], [40, "10"],
@@ -329,6 +346,11 @@ const COLOR_VALUES = new Map([
   ["#ecfdf5", "emerald-50"], ["#eff6ff", "blue-50"], ["#f5f3ff", "violet-50"],
   ["#0f172a", "slate-900"], ["#059669", "emerald-600"], ["#2563eb", "blue-600"],
   ["#7c3aed", "violet-600"],
+]);
+
+const TEXT_ALIGN_VALUES = new Map([
+  ["start", "start"], ["left", "left"], ["center", "center"],
+  ["right", "right"], ["end", "end"], ["justify", "justify"],
 ]);
 
 const ALIGN_ITEMS_VALUES = new Map([
@@ -366,6 +388,7 @@ function runtimeDefinition({
       ? "\\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\]|\\[var\\(--[A-Za-z0-9_-]+\\)\\]"
       : "";
   const tokenAlternatives = [...values.values(), ...tokenSuffixes, arbitrary].filter(Boolean).join("|");
+  const targetKind = targetKindForProperty(property);
   const definition = {
     id,
     property,
@@ -387,6 +410,10 @@ function runtimeDefinition({
     tokenPattern: new RegExp(`^${allowNegative ? "-?" : ""}${prefix}-(?:${tokenAlternatives})$`),
     sourceAdapters: ["tailwind-static-class"],
     supportedContexts: ["base", "responsive-breakpoint"],
+    allowedTargetKinds: [targetKind],
+    allowedElementFamilies: targetKind === "text" ? TEXT_CAPABLE_ELEMENT_FAMILIES : ELEMENT_FAMILIES,
+    ownership: targetKind === "text" ? "text-presentation-owner" : "self",
+    inheritance: group === "typography" ? "computed-on-target" : "none",
     fixtureWritable: true,
     liveWritable,
     maturity: liveWritable ? "live" : "fixture",
@@ -408,6 +435,10 @@ export const TEXT_CONTENT_DEFINITION = {
   defaultValue: "",
   sourceAdapters: ["jsx-static-text", "jsx-static-data"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["text"],
+  allowedElementFamilies: TEXT_CAPABLE_ELEMENT_FAMILIES,
+  ownership: "text-presentation-owner",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -428,6 +459,10 @@ export const HREF_DEFINITION = {
   defaultValue: "",
   sourceAdapters: ["jsx-static-attribute"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["element"],
+  allowedElementFamilies: ["link"],
+  ownership: "self",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -448,6 +483,10 @@ export const TARGET_DEFINITION = {
   defaultValue: "_self",
   sourceAdapters: ["jsx-static-attribute"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["element"],
+  allowedElementFamilies: ["link"],
+  ownership: "self",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -471,11 +510,13 @@ export const STYLE_DEFINITIONS = {
   rowGap: runtimeDefinition({ id: "layout.row-gap", property: "rowGap", label: "行间距", group: "layout", kind: "number", prefix: "gap-y", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   columnGap: runtimeDefinition({ id: "layout.column-gap", property: "columnGap", label: "列间距", group: "layout", kind: "number", prefix: "gap-x", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   borderRadius: runtimeDefinition({ id: "border.radius", property: "borderRadius", label: "圆角", group: "border", kind: "number", prefix: "rounded", values: RADIUS_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
+  fontFamily: runtimeDefinition({ id: "typography.font-family", property: "fontFamily", label: "字体", group: "typography", kind: "enum", prefix: "font", values: FONT_FAMILY_VALUES, defaultValue: "sans-serif", liveWritable: true }),
   fontSize: runtimeDefinition({ id: "typography.font-size", property: "fontSize", label: "字号", group: "typography", kind: "number", prefix: "text", values: FONT_SIZE_VALUES, defaultValue: 16, liveWritable: true, min: 0, max: 9999, step: 1 }),
   fontWeight: runtimeDefinition({ id: "typography.font-weight", property: "fontWeight", label: "字重", group: "typography", kind: "enum", prefix: "font", values: FONT_WEIGHT_VALUES, defaultValue: "400", liveWritable: true }),
   lineHeight: runtimeDefinition({ id: "typography.line-height", property: "lineHeight", label: "行高", group: "typography", kind: "number", prefix: "leading", values: LINE_HEIGHT_VALUES, defaultValue: 24, liveWritable: true, min: 0, max: 9999, step: 0.1, allowFractional: true, tokenSuffixes: RELATIVE_LINE_HEIGHT_TOKENS }),
   letterSpacing: runtimeDefinition({ id: "typography.letter-spacing", property: "letterSpacing", label: "字间距", group: "typography", kind: "number", prefix: "tracking", values: LETTER_SPACING_VALUES, defaultValue: 0, liveWritable: true, min: -100, max: 100, step: 0.1, allowNegative: true, allowFractional: true, tokenSuffixes: RELATIVE_LETTER_SPACING_TOKENS }),
   color: runtimeDefinition({ id: "typography.color", property: "color", label: "文字颜色", group: "typography", kind: "color", prefix: "text", values: COLOR_VALUES, defaultValue: "#0f172a", liveWritable: true }),
+  textAlign: runtimeDefinition({ id: "typography.text-align", property: "textAlign", label: "文字对齐", group: "typography", kind: "enum", prefix: "text", values: TEXT_ALIGN_VALUES, defaultValue: "start", liveWritable: true }),
   left: runtimeDefinition({ id: "position.left", property: "left", label: "Left", group: "position", kind: "number", prefix: "left", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   right: runtimeDefinition({ id: "position.right", property: "right", label: "Right", group: "position", kind: "number", prefix: "right", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   top: runtimeDefinition({ id: "position.top", property: "top", label: "Top", group: "position", kind: "number", prefix: "top", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
@@ -510,11 +551,13 @@ const LIVE_PROPERTY_ORDER = [
   "rowGap",
   "columnGap",
   "backgroundColor",
+  "fontFamily",
   "fontSize",
   "fontWeight",
   "lineHeight",
   "letterSpacing",
   "color",
+  "textAlign",
   "alignItems",
   "justifyContent",
 ];
@@ -939,6 +982,10 @@ function publicDefinition(definition) {
     },
     sourceAdapters: definition.sourceAdapters,
     supportedContexts: definition.supportedContexts,
+    allowedTargetKinds: definition.allowedTargetKinds,
+    allowedElementFamilies: definition.allowedElementFamilies,
+    ownership: definition.ownership,
+    inheritance: definition.inheritance,
     fixtureWritable: definition.fixtureWritable,
     liveWritable: definition.liveWritable,
     maturity: definition.maturity,
@@ -964,6 +1011,10 @@ export function publicStyleDefinitionsFromRegistry() {
       min: definition.min,
       max: definition.max,
       step: definition.step,
+      allowedTargetKinds: definition.allowedTargetKinds,
+      allowedElementFamilies: definition.allowedElementFamilies,
+      ownership: definition.ownership,
+      inheritance: definition.inheritance,
     },
   ]));
 }
@@ -982,6 +1033,8 @@ export function publicPropertyProtocol() {
       DeterministicBoundaryDecision: "DeterministicBoundaryDecision/v1",
       BoundaryEvidence: "BoundaryEvidence/v1",
       CapabilityFamilyRegistry: "CapabilityFamilyRegistry/v1",
+      SelectionTarget: "SelectionTarget/v1",
+      InspectorPropertyBoundary: "InspectorPropertyBoundary/v1",
       ValueOrigin: "ValueOrigin/v1",
       ValueProvenance: "ValueProvenance/v1",
     },
@@ -995,15 +1048,8 @@ export function publicPropertyProtocol() {
   };
 }
 
-function elementFamilyFor(element) {
-  const tag = String(element.tag || "").toLowerCase();
-  if (["a"].includes(tag)) return "link";
-  if (["img", "picture", "source", "video", "audio"].includes(tag)) return "media";
-  if (["svg", "path", "circle", "rect", "line", "polyline", "polygon"].includes(tag)) return "svg";
-  if (["input", "select", "textarea", "button", "option"].includes(tag)) return "form-control";
-  if (["iframe", "canvas"].includes(tag)) return "embedded";
-  if (["span", "p", "label", "strong", "em", "small", "h1", "h2", "h3", "h4", "h5", "h6"].includes(tag)) return "text";
-  return "container";
+export function elementFamilyFor(element) {
+  return element.elementFamily || elementFamilyForTag(element.tag, element.inputType);
 }
 
 function representationFor(element, property) {
@@ -1095,13 +1141,22 @@ export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
       const status = supportStatusForResult(decision.result);
       const unit = {
         property,
+        selectionTargetKind: targetKindForProperty(property),
         elementFamily: elementFamilyFor(element),
         representation: representationFor(element, property),
         instancePattern: instancePatternFor(element),
         editContext: editContextFor(element, property),
         status,
       };
-      const unitKey = [unit.property, unit.elementFamily, unit.representation, unit.instancePattern, unit.editContext, unit.status].join("|");
+      const unitKey = [
+        unit.property,
+        unit.selectionTargetKind,
+        unit.elementFamily,
+        unit.representation,
+        unit.instancePattern,
+        unit.editContext,
+        unit.status,
+      ].join("|");
       const currentUnit = supportUnits.get(unitKey) || { ...unit, count: 0 };
       currentUnit.count += 1;
       supportUnits.set(unitKey, currentUnit);

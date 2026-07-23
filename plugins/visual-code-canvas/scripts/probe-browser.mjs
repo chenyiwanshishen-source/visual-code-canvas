@@ -7,7 +7,11 @@ import {
   startVisualCodeCanvasBrowser,
 } from "../browser/server.mjs";
 import { buildDevCommand } from "../browser/lib/project-runtime.mjs";
-import { bridgeSource, runtimeInstancePathMatches } from "../browser/lib/live-instrumentation.mjs";
+import {
+  bridgeSource,
+  runtimeInstancePathMatches,
+  runtimeTextRangesFromChildNodes,
+} from "../browser/lib/live-instrumentation.mjs";
 import {
   geometryGapPairs,
   geometryModifierState,
@@ -15,6 +19,7 @@ import {
 } from "../browser/lib/canvas-geometry-runtime.mjs";
 import { discoverNextAppPages } from "../browser/lib/route-discovery.mjs";
 import { normalizeCssColorToHex } from "../browser/public/color-utils.js";
+import { targetKindForProperty } from "../browser/public/selection-targets.js";
 import {
   instrumentLiveSource,
   parseLiveSourceModel,
@@ -61,8 +66,19 @@ if (
   || !generatedBridgeSource.includes("element.classList.contains(expectedToken)")
   || !generatedBridgeSource.includes("runtimeProperties(element)[property]")
   || !generatedBridgeSource.includes('post("vcc:style-preview-settled"')
+  || !generatedBridgeSource.includes("function runtimeTextRanges(element)")
+  || !generatedBridgeSource.includes("function runtimeTextRangeAtPoint(element, clientX, clientY)")
+  || !generatedBridgeSource.includes("runtimeTextRanges: instance.runtimeTextRanges")
+  || !generatedBridgeSource.includes("runtimeTextRange: runtimeTextRangeAtPoint")
+  || !generatedBridgeSource.includes("function textRangeRect(element, identity)")
+  || !generatedBridgeSource.includes('targetKind: selectionTarget?.targetKind || "element"')
+  || !generatedBridgeSource.includes("vccGeometryHandle")
+  || !generatedBridgeSource.includes('document.addEventListener("selectstart"')
+  || !generatedBridgeSource.includes("function clearNativeTextSelection()")
+  || generatedBridgeSource.includes("'[data-vcc-live-selected")
+  || generatedBridgeSource.includes("element.dataset.vccLiveSelected")
 ) {
-  throw new Error("The generated live Bridge must preserve CSS color normalization and HMR-confirmed Preview settlement.");
+  throw new Error("The generated live Bridge must preserve CSS color normalization, runtime TextTarget ranges and HMR-confirmed Preview settlement.");
 }
 if (
   !generatedBridgeSource.includes("function startGeometryObservers()")
@@ -87,6 +103,23 @@ if (
   ], selectedRuntimePath)
 ) {
   throw new Error("Cross-frame runtime-path matching must ignore frame-local runtime IDs and preserve stable data keys.");
+}
+const runtimeTextRanges = runtimeTextRangesFromChildNodes([
+  { nodeType: 3, nodeValue: "   " },
+  { nodeType: 1, nodeValue: null },
+  { nodeType: 3, nodeValue: " Before " },
+  { nodeType: 3, nodeValue: "After" },
+]);
+if (
+  runtimeTextRanges.length !== 2
+  || runtimeTextRanges[0].directTextIndex !== 0
+  || runtimeTextRanges[0].textNodeIndex !== 2
+  || runtimeTextRanges[0].startOffset !== 1
+  || runtimeTextRanges[0].endOffset !== 7
+  || runtimeTextRanges[0].text !== "Before"
+  || runtimeTextRanges[1].directTextIndex !== 1
+) {
+  throw new Error(`Runtime text ranges must preserve direct text identity and raw DOM offsets: ${JSON.stringify(runtimeTextRanges)}`);
 }
 if (
   geometryRectDelta(
@@ -133,6 +166,14 @@ function fixtureSource(label = "Test") {
 
 await writeFile(fixturePath, fixtureSource(), "utf8");
 const runtime = await startVisualCodeCanvasBrowser({ projectDir: root, port: 0 });
+const selectionTargetModuleResponse = await fetch(new URL("/selection-targets.js", runtime.url));
+const selectionTargetModuleSource = await selectionTargetModuleResponse.text();
+if (
+  !selectionTargetModuleResponse.ok
+  || !selectionTargetModuleSource.includes("export function propertyAppliesToSelectionTarget")
+) {
+  throw new Error("The browser server must serve the SelectionTarget module imported by app.js.");
+}
 
 const routeDiscoveryRoot = resolve(root, "route-discovery");
 await Promise.all([
@@ -178,8 +219,51 @@ if (instrumentedNext14Command.args.includes("--webpack")) {
 }
 
 async function json(path, options, expectedStatus = 200) {
+  let requestOptions = options;
+  if (
+    options?.body
+    && (path === "/api/style" || path === "/api/styles")
+  ) {
+    const requestBody = JSON.parse(options.body);
+    const stateResponse = await fetch(new URL("/api/state", runtime.url));
+    const state = await stateResponse.json();
+    const withSelectionTarget = (update) => {
+      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
+      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      if (!target) return update;
+      const runtimeText = target.text ?? "runtime-probe";
+      return {
+        ...update,
+        selectionTarget: {
+          version: 1,
+          targetId: target.targetId,
+          targetKind: target.kind,
+          elementFamily: target.family,
+          ownerElementId: target.ownerElementId,
+          presentationOwnerElementId: target.presentationOwnerElementId,
+          sourceRange: target.sourceRange,
+          directTextIndex: target.directTextIndex,
+          runtimeTextRange: {
+            runtimeTextId: `probe:${target.targetId}`,
+            directTextIndex: target.directTextIndex,
+            textNodeIndex: target.directTextIndex,
+            startOffset: 0,
+            endOffset: Math.max(1, runtimeText.length),
+            text: runtimeText,
+          },
+        },
+      };
+    };
+    if (Array.isArray(requestBody.updates)) {
+      requestBody.updates = requestBody.updates.map(withSelectionTarget);
+    } else {
+      Object.assign(requestBody, withSelectionTarget(requestBody));
+    }
+    requestOptions = { ...options, body: JSON.stringify(requestBody) };
+  }
   const response = await fetch(new URL(path, runtime.url), {
-    ...options,
+    ...requestOptions,
     headers: { "Content-Type": "application/json" },
   });
   const payload = await response.json();
@@ -793,7 +877,7 @@ const simpleResponsiveContext = parseTailwindEditContext("lg:text-6xl");
 const stackedResponsiveContext = parseTailwindEditContext("dark:lg:hover:text-6xl");
 const propertyProtocol = publicPropertyProtocol();
 if (
-  PROPERTY_PROTOCOL_VERSION !== 4
+  PROPERTY_PROTOCOL_VERSION !== 5
   || JSON.stringify(LIVE_EDITABLE_PROPERTIES) !== JSON.stringify([
     "textContent",
     "href",
@@ -812,11 +896,13 @@ if (
     "rowGap",
     "columnGap",
     "backgroundColor",
+    "fontFamily",
     "fontSize",
     "fontWeight",
     "lineHeight",
     "letterSpacing",
     "color",
+    "textAlign",
     "alignItems",
     "justifyContent",
   ])
@@ -831,6 +917,12 @@ if (
   || propertyProtocol.schemas.DeterministicBoundaryDecision !== "DeterministicBoundaryDecision/v1"
   || propertyProtocol.schemas.BoundaryEvidence !== "BoundaryEvidence/v1"
   || propertyProtocol.schemas.CapabilityFamilyRegistry !== "CapabilityFamilyRegistry/v1"
+  || propertyProtocol.schemas.SelectionTarget !== "SelectionTarget/v1"
+  || propertyProtocol.schemas.InspectorPropertyBoundary !== "InspectorPropertyBoundary/v1"
+  || JSON.stringify(propertyProtocol.definitions.textContent.allowedTargetKinds) !== JSON.stringify(["text"])
+  || JSON.stringify(propertyProtocol.definitions.href.allowedTargetKinds) !== JSON.stringify(["element"])
+  || JSON.stringify(propertyProtocol.definitions.backgroundColor.allowedTargetKinds) !== JSON.stringify(["element"])
+  || JSON.stringify(propertyProtocol.definitions.fontSize.allowedTargetKinds) !== JSON.stringify(["text"])
   || propertyProtocol.capabilityFamilies?.length !== 10
   || propertyProtocol.boundaryResults?.length !== 5
   || simpleResponsiveContext.context.breakpoint !== "lg"
@@ -855,16 +947,18 @@ if (
 }
 
 const typographyModel = parseLiveSourceModel(`export function Typography() {
-  return <p className="font-medium leading-tight tracking-wide">Typography</p>;
+  return <p className="font-sans font-medium leading-tight tracking-wide text-center">Typography</p>;
 }`, { relativePath: "src/Typography.tsx" });
 const typographyElement = typographyModel.elements[0];
 if (
-  typographyElement?.properties?.fontWeight?.scopes?.base?.value !== "500"
+  typographyElement?.properties?.fontFamily?.scopes?.base?.value !== "sans-serif"
+  || typographyElement?.properties?.fontWeight?.scopes?.base?.value !== "500"
   || typographyElement?.properties?.lineHeight?.scopes?.base?.rawToken !== "leading-tight"
   || typographyElement?.properties?.letterSpacing?.scopes?.base?.rawToken !== "tracking-wide"
-  || !["fontWeight", "lineHeight", "letterSpacing"].every((property) => typographyElement?.editableProperties?.includes(property))
+  || typographyElement?.properties?.textAlign?.scopes?.base?.value !== "center"
+  || !["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign"].every((property) => typographyElement?.editableProperties?.includes(property))
 ) {
-  throw new Error("Font weight, relative line-height, and relative letter-spacing tokens were not exposed safely.");
+  throw new Error("Font family, weight, line-height, letter-spacing, and text alignment tokens were not exposed safely.");
 }
 
 const unresolvedForegroundModel = parseLiveSourceModel(`export function CurrentColorIcon() {
@@ -883,7 +977,7 @@ const unsupportedTypographyModel = parseLiveSourceModel(`export function Unsuppo
   return <p className="font-[var(--weight)] leading-[var(--leading)] tracking-[0.02em]">Unsupported</p>;
 }`, { relativePath: "src/UnsupportedTypography.tsx" });
 const unsupportedTypographyElement = unsupportedTypographyModel.elements[0];
-if (!["fontWeight", "lineHeight", "letterSpacing"].every((property) => (
+if (!["fontFamily", "fontWeight", "lineHeight", "letterSpacing"].every((property) => (
   !unsupportedTypographyElement?.editableProperties?.includes(property)
   && unsupportedTypographyElement?.propertyReadOnlyReasons?.[property]?.code === "UNSUPPORTED_ADAPTER"
   && unsupportedTypographyElement?.propertyBoundaryDecisions?.[property]?.result === "UNSUPPORTED"
@@ -1084,6 +1178,12 @@ try {
     || !appSource.includes("selectFromPath(data.frameId, data.path, data.path.length - 1, {")
     || !appSource.includes("function resolveRuntimeSelection(frameId, path, depth, explicit = {})")
     || !appSource.includes("runtimeInstancePath: selection?.runtimePath")
+    || !appSource.includes("function normalizeRuntimeTextRange(value)")
+    || !appSource.includes("function runtimePathIdentityMatches(candidatePath, desiredPath)")
+    || !appSource.includes("function restoreSelectionToFrame(frameId)")
+    || !appSource.includes("runtimeTextRange: selection?.targetKind === \"text\"")
+    || !appSource.includes("data-frame-activate")
+    || !appSource.includes("data-runtime-text-index")
     || appSource.includes("refreshFrames([entry.frame.id]);")
     || !appSource.includes("function reconcileCanvasLayout()")
     || !appSource.includes("function syncFramePreviews(")
@@ -1104,16 +1204,22 @@ try {
     || !appSource.includes("function normalizeColorInput(value)")
     || !appSource.includes("normalizeCssColorToHex(value) || normalizeHexInput(value)")
     || !appSource.includes("const colorValue = normalizeColorInput(value) || value")
-    || !appSource.includes('"fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems"')
+    || !appSource.includes('"fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "textAlign", "alignItems"')
+    || !appSource.includes('fontFamily: value("fontFamily") || ""')
+    || !appSource.includes('textAlign: value("textAlign") || ""')
+    || !appSource.includes("function cancelPropertyPreviewInFrames(")
+    || !appSource.includes('PREVIEW_STYLE_PROPERTIES.has(property) ? "" : committedValue')
     || !appSource.includes('color: value("color") || ""')
     || !appSource.includes('type: "vcc:commit-style-preview"')
     || !appSource.includes("effectivePropertyResolution(element, property, frame.width)?.value")
     || !appSource.includes("result.change.afterToken")
     || appSource.includes("}, 180);")
     || !appSource.includes('type: "vcc:set-geometry-property"')
+    || !appSource.includes("selectionTarget: canvas.selection?.frameId === frame.id ? selectionTarget : null")
     || !appSource.includes('input.addEventListener("focus", () => {')
     || !appSource.includes("updateScopeHint(input.dataset.property)")
     || !appSource.includes('if (event.key === "Escape")')
+    || !appSource.includes('event.key === "Enter" && event.shiftKey && canvas.selection')
     || !appSource.includes("refreshFrames([canvas.activeFrameId])")
     || appSource.includes("当前页面的全部视窗已刷新")
     || restoreLayoutSource.includes("renderCanvas()")
@@ -1150,11 +1256,13 @@ try {
   const titleElement = initial.model.elements.find((element) => element.id === "title");
   if (
     !titleElement?.properties.textContent
+    || !titleElement?.properties.fontFamily
     || !titleElement?.properties.fontSize
     || titleElement?.properties.fontWeight?.scopes?.base?.value !== "600"
     || !titleElement?.properties.lineHeight
     || !titleElement?.properties.letterSpacing
     || titleElement?.properties.color?.scopes?.base?.value !== "#0f172a"
+    || !titleElement?.properties.textAlign
   ) {
     throw new Error("Static JSX text and typography properties were not exposed.");
   }
@@ -1214,6 +1322,13 @@ try {
     || !previewHtml.includes("showSpacing")
     || !previewHtml.includes("showGap")
     || !previewHtml.includes("showRadius")
+    || !previewHtml.includes("function textRangeRect(element, identity)")
+    || !previewHtml.includes('targetKind: selectionTarget?.targetKind || "element"')
+    || !previewHtml.includes("vccGeometryHandle")
+    || !previewHtml.includes('document.addEventListener("selectstart"')
+    || !previewHtml.includes("function clearNativeTextSelection()")
+    || previewHtml.includes('[data-vcc-selected="true"] { outline')
+    || previewHtml.includes("element.dataset.vccSelected")
     || !previewHtml.includes("vcc:set-geometry-property")
     || !previewHtml.includes("__VCC_GEOMETRY_DEBUG__")
     || !previewHtml.includes('document.fonts?.addEventListener?.("loadingdone", schedule)')
@@ -1432,10 +1547,28 @@ try {
     throw new Error("Negative fractional letter-spacing writeback failed.");
   }
 
-  const foregroundColor = await json("/api/style", {
+  const fontFamilyAndTextAlign = await json("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: letterSpacing.sourceHash,
+      description: "Set title font family and text alignment",
+      updates: [
+        { elementId: "title", property: "fontFamily", value: "serif", breakpoint: "base", codeScope: "instance" },
+        { elementId: "title", property: "textAlign", value: "center", breakpoint: "base", codeScope: "instance" },
+      ],
+    }),
+  });
+  if (
+    fontFamilyAndTextAlign.changes.length !== 2
+    || !fontFamilyAndTextAlign.source.includes("font-serif text-center")
+  ) {
+    throw new Error("Font-family and text-align atomic writeback failed.");
+  }
+
+  const foregroundColor = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: fontFamilyAndTextAlign.sourceHash,
       elementId: "title",
       property: "color",
       value: "#ff3366",
@@ -1444,7 +1577,7 @@ try {
     }),
   });
   if (
-    !foregroundColor.source.includes("text-2xl font-bold text-[#ff3366] leading-[27.5px] -tracking-[0.4px]")
+    !foregroundColor.source.includes("text-2xl font-bold text-[#ff3366] leading-[27.5px] -tracking-[0.4px] font-serif text-center")
     || foregroundColor.source.includes("text-slate-900")
   ) {
     throw new Error("Foreground text color writeback failed.");
@@ -1455,8 +1588,10 @@ try {
   }
   if (
     reparsedTitle?.properties.fontWeight?.scopes.base?.value !== "700"
+    || reparsedTitle?.properties.fontFamily?.scopes.base?.value !== "serif"
     || reparsedTitle?.properties.lineHeight?.scopes.base?.value !== 27.5
     || reparsedTitle?.properties.letterSpacing?.scopes.base?.value !== -0.4
+    || reparsedTitle?.properties.textAlign?.scopes.base?.value !== "center"
   ) {
     throw new Error("Typography properties did not round-trip through the source model.");
   }
@@ -1767,7 +1902,6 @@ server.listen(port, "127.0.0.1");
         { elementId: liveElementAfterPadding.id, property: "rowGap", value: 9, breakpoint: "base", codeScope: "instance" },
         { elementId: liveElementAfterPadding.id, property: "columnGap", value: 13, breakpoint: "base", codeScope: "instance" },
         { elementId: liveElementAfterPadding.id, property: "backgroundColor", value: "#ff3366", breakpoint: "base", codeScope: "instance" },
-        { elementId: liveElementAfterPadding.id, property: "fontSize", value: 20, breakpoint: "base", codeScope: "instance" },
         { elementId: liveElementAfterPadding.id, property: "alignItems", value: "end", breakpoint: "base", codeScope: "instance" },
         { elementId: liveElementAfterPadding.id, property: "justifyContent", value: "center", breakpoint: "base", codeScope: "instance" },
       ],
@@ -1775,8 +1909,8 @@ server.listen(port, "127.0.0.1");
   });
   const atomicSource = await readFile(resolve(liveRoot, "src/Card.tsx"), "utf8");
   if (
-    atomicStyles.changes.length !== 9
-    || !atomicSource.includes("gap-5 items-end justify-center rounded-lg bg-[#ff3366] text-xl")
+    atomicStyles.changes.length !== 8
+    || !atomicSource.includes("gap-5 items-end justify-center rounded-lg bg-[#ff3366] text-base")
     || !atomicSource.includes("pt-[11px] -ml-[7px]")
     || !atomicSource.includes("gap-y-[9px] gap-x-[13px]")
   ) {
@@ -1790,7 +1924,6 @@ server.listen(port, "127.0.0.1");
     || !atomicPreviewHtml.includes("row-gap:9px")
     || !atomicPreviewHtml.includes("column-gap:13px")
     || !atomicPreviewHtml.includes("background:#ff3366")
-    || !atomicPreviewHtml.includes("font-size:20px")
     || !atomicPreviewHtml.includes("align-items:flex-end")
     || !atomicPreviewHtml.includes("justify-content:center")
   ) {
@@ -2118,6 +2251,7 @@ server.listen(port, "127.0.0.1");
       "static-page-five-frame-switch",
       "dynamic-route-template-read-only",
       "active-frame-source-layer-tree",
+      "layer-tree-exact-text-target-range-selection",
       "inspector-parent-child-neighborhood",
       "deepest-mapped-single-click",
       "layer-tree-selection-focus",
@@ -2127,6 +2261,9 @@ server.listen(port, "127.0.0.1");
       "pointerdown-selection-and-blank-clear",
       "visual-gap-handle-instrumentation",
       "shared-fixture-live-canvas-geometry-overlay",
+      "figma-four-corner-selection-handles",
+      "single-geometry-selection-renderer",
+      "edit-mode-native-text-selection-suppression",
       "figma-alt-option-distance-measurement",
       "geometry-property-range-focus",
       "iframe-wheel-zoom-bridge",
@@ -2154,6 +2291,7 @@ server.listen(port, "127.0.0.1");
       "arbitrary-hex-alpha-writeback",
       "foreground-color-writeback-currentcolor-safety",
       "font-weight-line-height-letter-spacing-writeback",
+      "font-family-text-align-atomic-writeback",
       "hmr-confirmed-preview-settlement",
       "absolute-position-writeback",
       "undo-redo",

@@ -1,6 +1,6 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.1.0+codex.20260722223320",
+  "version": "0.1.0+codex.20260722231525",
   "description": "Edit the selected live React instance with an explicit responsive range while keeping source ownership and execution routing internal.",
   "author": {
     "name": "Local developer"
@@ -49,7 +49,7 @@
       "Active-frame source layer Navigator and Inspector parent-child context",
       "Figma-like HSB, HEX, and alpha color editing",
       "HMR-confirmed Preview settlement without fixed-delay style flashes",
-      "Deterministic font weight, line height, and letter spacing editing",
+      "Deterministic font family, weight, line height, letter spacing, and text alignment editing",
       "Figma-like two-axis Flex alignment editing",
       "Figma-like horizontal scrubbing for every numeric input",
       "One-pixel AST-backed JSX text and Tailwind writeback",

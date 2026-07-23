@@ -1,4 +1,8 @@
 import { normalizeCssColorToHex } from "./color-utils.js";
+import {
+  hasTextSelectionTarget,
+  propertyAppliesToSelectionTarget,
+} from "./selection-targets.js";
 
 const AUTO_BREAKPOINT_SCOPE = "auto";
 const BASE_ONLY_PROPERTIES = new Set(["textContent", "href", "target"]);
@@ -141,7 +145,7 @@ const FRAME_RESIZE_STEP = 1;
 const SOURCE_RECONNECT_DELAY_MS = 1_200;
 const SOURCE_SERVICE_OFFLINE_MESSAGE = "源码服务已断开，已停止写入并正在重连";
 const PREVIEW_STYLE_PROPERTIES = new Set([
-  "padding", "borderRadius", "gap", "backgroundColor", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems", "justifyContent",
+  "padding", "borderRadius", "gap", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "textAlign", "alignItems", "justifyContent",
   "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "marginTop", "marginRight", "marginBottom", "marginLeft",
   "rowGap", "columnGap",
@@ -1196,11 +1200,13 @@ const PROPERTY_TAILWIND_PATTERNS = {
   borderRadius: /^rounded(?:$|-.+)/,
   gap: /^gap-(?:\d+|\[.+\])$/,
   backgroundColor: /^bg-.+/,
+  fontFamily: /^font-(?:sans|serif|mono)$/,
   fontSize: /^text-(?:xs|sm|base|lg|[2-9]?xl|\[.+\])$/,
   fontWeight: /^font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/,
   lineHeight: /^leading-(?:none|tight|snug|normal|relaxed|loose|\d+|\[.+\])$/,
   letterSpacing: /^-?tracking-(?:tighter|tight|normal|wide|wider|widest|\[.+\])$/,
   color: /^text-(?:black|white|transparent|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}|\[#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\])$/,
+  textAlign: /^text-(?:left|center|right|justify|start|end)$/,
   alignItems: /^items-.+/,
   justifyContent: /^justify-.+/,
 };
@@ -1359,10 +1365,10 @@ function frameBreakpointBuffer(width) {
 function frameMarkup(group, frame) {
   return `
     <section class="responsive-frame" data-frame-id="${escapeHtml(frame.id)}" data-active="${frame.id === canvas.activeFrameId}" style="left:${frame.x}px;top:${frame.y}px;width:${frame.width}px;height:${frame.height}px;--frame-breakpoint-buffer:${frameBreakpointBuffer(frame.width)}px">
-      <div class="frame-label">
+      <button class="frame-label" data-frame-activate="${escapeHtml(frame.id)}" type="button" aria-label="激活 ${escapeHtml(frame.label)} 视窗">
         <strong>${escapeHtml(frame.label)}</strong>
         <span>${frame.width} × ${frame.height}</span>
-      </div>
+      </button>
       <button class="frame-close-button" data-frame-close="${escapeHtml(frame.id)}" type="button" aria-label="关闭 ${escapeHtml(frame.label)} 视窗" title="关闭视窗">×</button>
       <iframe class="frame-viewport" data-frame-iframe="${escapeHtml(frame.id)}" title="${escapeHtml(`${group.title} ${frame.label}`)}" src="${escapeHtml(previewUrl(group, frame))}"></iframe>
       <button class="frame-resizer-edge frame-resizer-right" data-frame-resizer="${escapeHtml(frame.id)}" data-resize-axis="width" type="button" aria-label="调整 ${escapeHtml(frame.label)} 宽度"></button>
@@ -1401,6 +1407,9 @@ function updateFrameElement(frameElement, group, frame) {
   delete frameElement.dataset.closing;
   frameElement.querySelector(".frame-label strong").textContent = frame.label;
   frameElement.querySelector(".frame-label span").textContent = `${frame.width} × ${frame.height}`;
+  const activateButton = frameElement.querySelector("[data-frame-activate]");
+  activateButton.dataset.frameActivate = frame.id;
+  activateButton.setAttribute("aria-label", `激活 ${frame.label} 视窗`);
   const closeButton = frameElement.querySelector("[data-frame-close]");
   closeButton.disabled = false;
   closeButton.dataset.frameClose = frame.id;
@@ -1430,6 +1439,12 @@ function bindFrameElement(frameElement) {
   frameElement.addEventListener("pointerdown", () => {
     if (canvas.interactionCount > 0 && !canvas.panning) resetInteractionState();
     activateFrame(frameElement.dataset.frameId);
+  });
+  const activateButton = frameElement.querySelector("[data-frame-activate]");
+  activateButton.addEventListener("pointerdown", (event) => event.stopPropagation());
+  activateButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    activateFrame(activateButton.dataset.frameActivate);
   });
   for (const handle of frameElement.querySelectorAll("[data-frame-resizer]")) {
     handle.addEventListener("pointerdown", beginFrameResize);
@@ -1601,6 +1616,7 @@ function beginFrameResize(event) {
     setInteracting(false);
     entry.frame.label = labelForWidth(entry.frame.width);
     frameElement.querySelector(".frame-label strong").textContent = entry.frame.label;
+    frameElement.querySelector("[data-frame-activate]")?.setAttribute("aria-label", `激活 ${entry.frame.label} 视窗`);
     frameElement.querySelector("[data-frame-close]")?.setAttribute("aria-label", `关闭 ${entry.frame.label} 视窗`);
     const dimensionLabel = resizeAxis === "width" ? "宽度" : resizeAxis === "height" ? "高度" : "尺寸";
     recordLayoutOperation(before, `调整 ${entry.frame.label} 视窗${dimensionLabel}`);
@@ -1619,9 +1635,57 @@ function labelForWidth(width) {
   return "Desktop";
 }
 
+function restoreSelectionToFrame(frameId) {
+  const selection = canvas.selection;
+  if (!selection || selection.frameId === frameId) return Boolean(selection);
+  const node = frameTreeNode(selection.elementId, frameId);
+  if (!node) return false;
+  const candidates = node.instances || [];
+  const selectedInstance = candidates.find((instance) => (
+    runtimePathIdentityMatches(instance.runtimePath, selection.runtimePath)
+  )) || (
+    normalizedRuntimePath(selection.runtimePath).every((entry) => entry.instanceCount <= 1)
+    && candidates.length === 1
+      ? candidates[0]
+      : null
+  );
+  if (!selectedInstance) return false;
+  const element = sourceElement(selection.elementId);
+  const target = selectionTargetForElement(element, selection.targetKind, selection.targetId);
+  if (!target) return false;
+  const runtimeTextRange = selection.targetKind === "text"
+    ? runtimeRangeForTextTarget(target, selectedInstance.runtimeTextRanges)
+    : null;
+  const runtimePath = normalizedRuntimePath(selectedInstance.runtimePath);
+  const resolvedPath = runtimePath.length
+    ? runtimePath.map((entry) => entry.elementId)
+    : node.path;
+  const elementDepth = Math.max(0, resolvedPath.lastIndexOf(selection.elementId));
+  canvas.selection = {
+    ...selection,
+    frameId,
+    path: resolvedPath,
+    targetPath: selection.targetKind === "text"
+      ? [...resolvedPath, target.targetId]
+      : resolvedPath,
+    depth: selection.targetKind === "text" ? elementDepth + 1 : elementDepth,
+    elementDepth,
+    instanceIndex: selectedInstance.index,
+    instanceCount: node.instanceCount || 0,
+    runtimeId: selectedInstance.runtimeId || null,
+    runtimeValue: runtimeTextRange?.text ?? selectedInstance.text ?? "",
+    runtimeTextRange,
+    runtimeTextRanges: normalizeRuntimeTextRanges(selectedInstance.runtimeTextRanges),
+    runtimeProperties: selectedInstance.runtimeProperties || {},
+    runtimePath,
+  };
+  return true;
+}
+
 function activateFrame(frameId) {
   const frameChanged = canvas.activeFrameId !== frameId;
   canvas.activeFrameId = frameId;
+  if (frameChanged) restoreSelectionToFrame(frameId);
   const entry = currentFrameEntry();
   if (entry) canvas.activePageGroupId = entry.group.id;
   if (entry) renderRouteNavigation();
@@ -1697,6 +1761,7 @@ function closeFrame(frameId) {
 }
 
 function syncFrameSelection() {
+  const selectionTarget = selectionTargetPayload(canvas.selection);
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
     iframe?.contentWindow?.postMessage({
@@ -1708,9 +1773,10 @@ function syncFrameSelection() {
       type: "vcc:set-selection",
       frameId: frame.id,
       elementId: canvas.selection?.frameId === frame.id ? canvas.selection.elementId : null,
-      depth: canvas.selection?.frameId === frame.id ? canvas.selection.depth : 0,
+      depth: canvas.selection?.frameId === frame.id ? canvas.selection.elementDepth : 0,
       instanceIndex: canvas.selection?.frameId === frame.id ? canvas.selection.instanceIndex : null,
       runtimeId: canvas.selection?.frameId === frame.id ? canvas.selection.runtimeId : null,
+      selectionTarget: canvas.selection?.frameId === frame.id ? selectionTarget : null,
     }, "*");
   }
 }
@@ -1727,6 +1793,147 @@ function sourceElement(elementId) {
   return canvas.server?.model?.elements?.find((element) => element.id === elementId) || null;
 }
 
+function selectionTextTargets(element) {
+  if (Array.isArray(element?.selectionTargets?.texts)) return element.selectionTargets.texts;
+  return element?.selectionTargets?.text ? [element.selectionTargets.text] : [];
+}
+
+function normalizedTextIdentity(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function textTargetForRuntimeRange(element, runtimeTextRange) {
+  const targets = selectionTextTargets(element);
+  const range = normalizeRuntimeTextRange(runtimeTextRange);
+  if (!range) return targets.length === 1 ? targets[0] : null;
+  const matched = targets.find((target) => (
+    target.directTextIndex === range.directTextIndex
+  )) || null;
+  if (
+    matched?.text
+    && normalizedTextIdentity(matched.text) !== normalizedTextIdentity(range.text)
+  ) return null;
+  return matched;
+}
+
+function runtimeRangeForTextTarget(target, runtimeTextRanges) {
+  if (!target) return null;
+  const ranges = normalizeRuntimeTextRanges(runtimeTextRanges);
+  const matched = ranges.find((range) => (
+    range.directTextIndex === target.directTextIndex
+  )) || null;
+  if (
+    matched
+    && target.text
+    && normalizedTextIdentity(matched.text) !== normalizedTextIdentity(target.text)
+  ) return null;
+  return matched ? { ...matched, targetId: target.targetId } : null;
+}
+
+function selectionTargetForElement(element, targetKind = "element", targetId = null) {
+  if (!element) return null;
+  if (targetKind === "text" && hasTextSelectionTarget(element)) {
+    const textTargets = selectionTextTargets(element);
+    if (targetId) return textTargets.find((target) => target.targetId === targetId) || null;
+    return textTargets.length === 1 ? textTargets[0] : null;
+  }
+  return element.selectionTargets?.element || {
+    targetId: element.id,
+    kind: "element",
+    family: element.elementFamily || "container",
+    parentTargetId: element.parentId || null,
+    ownerElementId: element.id,
+    presentationOwnerElementId: element.id,
+  };
+}
+
+function selectionTargetPayload(selection = canvas.selection) {
+  const element = elementForSelection(selection);
+  const target = selectionTargetForElement(
+    element,
+    selection?.targetKind || "element",
+    selection?.targetId || null,
+  );
+  if (!element || !target) return null;
+  return {
+    version: 1,
+    targetId: target.targetId,
+    targetKind: target.kind,
+    elementFamily: target.family,
+    ownerElementId: target.ownerElementId,
+    presentationOwnerElementId: target.presentationOwnerElementId,
+    sourceRange: target.sourceRange || null,
+    directTextIndex: Number.isInteger(target.directTextIndex) ? target.directTextIndex : null,
+    sourceText: target.kind === "text" ? target.text ?? null : null,
+    runtimeTextRange: selection?.targetKind === "text"
+      ? normalizeRuntimeTextRange(selection.runtimeTextRange)
+      : null,
+  };
+}
+
+function selectionLayerNodes() {
+  const nodes = activeFrameTree();
+  return nodes.flatMap((node) => {
+    const element = sourceElement(node.id);
+    const elementTarget = selectionTargetForElement(element, "element");
+    const elementNode = {
+      ...node,
+      targetKind: "element",
+      targetId: elementTarget?.targetId || node.id,
+      ownerElementId: node.id,
+    };
+    const textTargets = selectionTextTargets(element);
+    if (!textTargets.length) return [elementNode];
+    return [
+      elementNode,
+      ...textTargets.map((textTarget) => ({
+        id: textTarget.targetId,
+        targetId: textTarget.targetId,
+        targetKind: "text",
+        ownerElementId: node.id,
+        parentId: node.id,
+        path: node.path,
+        depth: Number(node.depth || 0) + 1,
+        tag: "#text",
+        text: textTarget.text || "",
+        directTextIndex: textTarget.directTextIndex,
+        sourceOrder: textTarget.sourceRange?.start ?? Number.MAX_SAFE_INTEGER,
+        visible: node.visible,
+        instanceCount: node.instanceCount,
+        instances: node.instances || [],
+      })),
+    ];
+  });
+}
+
+function selectionLayerNode(targetId) {
+  return selectionLayerNodes().find((node) => node.targetId === targetId || node.id === targetId) || null;
+}
+
+function selectLayerNode(node, { focus = false } = {}) {
+  if (!node) return;
+  const ownerId = node.ownerElementId || node.id;
+  const ownerNode = frameTreeNode(ownerId);
+  if (!ownerNode) return;
+  const instance = ownerNode.instances?.[0] || null;
+  const source = sourceElement(ownerId);
+  const target = node.targetKind === "text"
+    ? selectionTargetForElement(source, "text", node.targetId)
+    : null;
+  const runtimeTextRange = runtimeRangeForTextTarget(target, instance?.runtimeTextRanges);
+  selectFromPath(canvas.activeFrameId, ownerNode.path, ownerNode.path.length - 1, {
+    focus,
+    targetKind: node.targetKind || "element",
+    targetId: node.targetId || ownerId,
+    instanceIndex: instance?.index ?? null,
+    instanceCount: ownerNode.instanceCount || 0,
+    runtimeId: instance?.runtimeId || null,
+    runtimeValue: runtimeTextRange?.text ?? instance?.text ?? ownerNode.text,
+    runtimeTextRange,
+    runtimePath: instance?.runtimePath || [],
+  });
+}
+
 function seedExpandedLayers(nodes) {
   for (const node of nodes) {
     if (Number(node.depth || 0) < 2) canvas.expandedLayers.add(node.id);
@@ -1740,23 +1947,31 @@ function compactLayerText(value, limit = 44) {
 }
 
 function layerNodeLabel(node) {
-  const element = sourceElement(node.id);
-  const selectedRuntimeText = canvas.selection?.elementId === node.id
+  const element = sourceElement(node.ownerElementId || node.id);
+  const selectedRuntimeText = canvas.selection?.targetId === (node.targetId || node.id)
     ? compactLayerText(canvas.selection.runtimeValue)
     : "";
   const runtimeText = selectedRuntimeText || compactLayerText(node.text);
+  if (node.targetKind === "text") return runtimeText || "文字";
+  if (element?.tag) return `<${element.tag}>`;
   if (runtimeText) return runtimeText;
   if (element?.componentName && element.componentName !== "<module>") return element.componentName;
   return element?.tag || node.tag || node.id;
 }
 
 function layerNodeMeta(node) {
+  if (node.targetKind === "text") return "文字";
   const tag = node.tag ? `<${node.tag}>` : "元素";
   return tag;
 }
 
 function layerStatusInfo(node) {
-  const element = sourceElement(node.id);
+  const element = sourceElement(node.ownerElementId || node.id);
+  if (node.targetKind === "text") {
+    return element?.editableProperties?.includes("textContent")
+      ? { key: "editable", label: "可编辑" }
+      : { key: "readonly", label: "只读" };
+  }
   if (element?.locatorStatus === "ambiguous") return { key: "ambiguous", label: "歧义" };
   if (element?.boundaryDecision) {
     return {
@@ -1787,7 +2002,7 @@ function renderLayerNode(node, childrenByParent, stack = new Set()) {
   const children = childrenByParent.get(node.id) || [];
   const expanded = children.length > 0 && canvas.expandedLayers.has(node.id);
   const selected = canvas.selection?.frameId === canvas.activeFrameId
-    && canvas.selection.elementId === node.id;
+    && canvas.selection.targetId === (node.targetId || node.id);
   const instanceLabel = Number(node.instanceCount || 1) > 1 ? ` · ${node.instanceCount} 实例` : "";
   const nextStack = new Set(stack).add(node.id);
   return `
@@ -1810,7 +2025,7 @@ function renderLayerNavigator() {
   const entry = currentFrameEntry();
   const frame = entry?.frame;
   elements.layerFrameLabel.textContent = frame ? `${frame.label} · ${frame.width}` : "没有活动视窗";
-  const nodes = activeFrameTree();
+  const nodes = selectionLayerNodes();
   if (!nodes.length) {
     elements.layerTree.innerHTML = `<div class="layer-empty-state">${canvas.server?.project?.mapping?.status === "ready" || canvas.server?.project?.mode === "fixture" ? "等待当前视窗上报页面层级…" : "当前项目没有可用的源码映射层级。"}</div>`;
     return;
@@ -1839,16 +2054,7 @@ function renderLayerNavigator() {
   }
   for (const button of elements.layerTree.querySelectorAll("[data-layer-select]")) {
     button.addEventListener("click", () => {
-      const node = frameTreeNode(button.dataset.layerSelect);
-      if (!node) return;
-      selectFromPath(canvas.activeFrameId, node.path, node.path.length - 1, {
-        focus: true,
-        instanceIndex: node.instances?.[0]?.index ?? null,
-        instanceCount: node.instanceCount || 0,
-        runtimeId: node.instances?.[0]?.runtimeId || null,
-        runtimeValue: node.instances?.[0]?.text ?? node.text,
-        runtimePath: node.instances?.[0]?.runtimePath || [],
-      });
+      selectLayerNode(selectionLayerNode(button.dataset.layerSelect), { focus: true });
     });
   }
   requestAnimationFrame(() => {
@@ -1864,8 +2070,8 @@ function renderLocalHierarchy() {
     return;
   }
   const nodes = activeFrameTree();
-  const current = nodes.find((node) => node.id === canvas.selection.elementId);
-  if (!current) {
+  const currentElement = nodes.find((node) => node.id === canvas.selection.elementId);
+  if (!currentElement) {
     elements.localHierarchySection.hidden = true;
     elements.localHierarchy.innerHTML = "";
     return;
@@ -1875,33 +2081,86 @@ function renderLocalHierarchy() {
   const currentRuntimeDepth = selectedPath.findIndex((entry) => entry.runtimeId === canvas.selection.runtimeId);
   const parentRuntime = currentRuntimeDepth > 0 ? selectedPath[currentRuntimeDepth - 1] : null;
   const parentNode = parentRuntime ? nodes.find((node) => node.id === parentRuntime.elementId) : null;
-  if (parentNode) related.push({ relation: "父级", node: parentNode, runtime: parentRuntime });
-  related.push({
-    relation: "当前",
-    node: current,
-    current: true,
-    runtime: selectedPath[currentRuntimeDepth] || null,
-  });
-  const childNodes = nodes.filter((node) => (
-    node.parentId === current.id
-    && node.instances?.some((instance) => normalizedRuntimePath(instance.runtimePath)
-      .some((entry) => entry.runtimeId === canvas.selection.runtimeId))
-  ));
-  for (const child of childNodes.slice(0, 8)) {
-    const runtime = resolveRuntimeSelection(canvas.activeFrameId, child.path, child.path.length - 1);
-    related.push({ relation: "子级", node: child, runtime });
+  const currentRuntime = selectedPath[currentRuntimeDepth] || null;
+  if (canvas.selection.targetKind === "text") {
+    related.push({
+      relation: "父级",
+      node: {
+        ...currentElement,
+        targetId: currentElement.id,
+        targetKind: "element",
+        ownerElementId: currentElement.id,
+      },
+      runtime: currentRuntime,
+    });
+    related.push({
+      relation: "当前",
+      node: selectionLayerNode(canvas.selection.targetId),
+      current: true,
+      runtime: currentRuntime,
+    });
+  } else {
+    if (parentNode) {
+      related.push({
+        relation: "父级",
+        node: {
+          ...parentNode,
+          targetId: parentNode.id,
+          targetKind: "element",
+          ownerElementId: parentNode.id,
+        },
+        runtime: parentRuntime,
+      });
+    }
+    related.push({
+      relation: "当前",
+      node: {
+        ...currentElement,
+        targetId: currentElement.id,
+        targetKind: "element",
+        ownerElementId: currentElement.id,
+      },
+      current: true,
+      runtime: currentRuntime,
+    });
+    const textChildren = selectionTextTargets(sourceElement(currentElement.id))
+      .map((target) => selectionLayerNode(target.targetId))
+      .filter(Boolean);
+    for (const textChild of textChildren.slice(0, 7)) {
+      related.push({ relation: "子级", node: textChild, runtime: currentRuntime });
+    }
+    const childNodes = nodes.filter((node) => (
+      node.parentId === currentElement.id
+      && node.instances?.some((instance) => normalizedRuntimePath(instance.runtimePath)
+        .some((entry) => entry.runtimeId === canvas.selection.runtimeId))
+    ));
+    for (const child of childNodes.slice(0, Math.max(0, 8 - textChildren.length))) {
+      const runtime = resolveRuntimeSelection(canvas.activeFrameId, child.path, child.path.length - 1);
+      related.push({
+        relation: "子级",
+        node: {
+          ...child,
+          targetId: child.id,
+          targetKind: "element",
+          ownerElementId: child.id,
+        },
+        runtime,
+      });
+    }
   }
   elements.localHierarchySection.hidden = false;
   elements.localHierarchy.innerHTML = related.map(({ relation, node, current: isCurrent, runtime }) => {
-    const source = sourceElement(node.id);
-    const label = compactLayerText(runtime?.runtimeValue) || (source?.tag ? `<${source.tag}>` : "元素");
-    return `<button class="local-layer-button" data-local-layer-id="${escapeHtml(node.id)}" data-current="${Boolean(isCurrent)}" type="button"><span>${relation}</span><strong>${escapeHtml(label)}</strong></button>`;
+    const source = sourceElement(node?.ownerElementId || node?.id);
+    const label = node?.targetKind === "text"
+      ? compactLayerText(runtime?.runtimeValue) || "文字"
+      : source?.tag
+        ? `<${source.tag}>`
+        : "元素";
+    return `<button class="local-layer-button" data-local-layer-id="${escapeHtml(node?.targetId || node?.id)}" data-current="${Boolean(isCurrent)}" type="button"><span>${relation}</span><strong>${escapeHtml(label)}</strong></button>`;
   }).join("");
   for (const button of elements.localHierarchy.querySelectorAll("[data-local-layer-id]")) {
     button.addEventListener("click", () => {
-      const node = frameTreeNode(button.dataset.localLayerId);
-      if (!node) return;
-      selectFromPath(canvas.activeFrameId, node.path, node.path.length - 1, { focus: true });
+      selectLayerNode(selectionLayerNode(button.dataset.localLayerId), { focus: true });
     });
   }
 }
@@ -1937,11 +2196,13 @@ function previewElementsForFrame(frame) {
         columnGap: previewPixel(value("columnGap")),
         borderRadius: previewPixel(value("borderRadius")),
         background: value("backgroundColor") || "",
+        fontFamily: value("fontFamily") || "",
         fontSize: previewPixel(value("fontSize")),
         fontWeight: value("fontWeight") || "",
         lineHeight: previewPixel(value("lineHeight")),
         letterSpacing: previewPixel(value("letterSpacing")),
         color: value("color") || "",
+        textAlign: value("textAlign") || "",
         left: previewPixel(value("left")),
         right: previewPixel(value("right")),
         top: previewPixel(value("top")),
@@ -1978,6 +2239,8 @@ function syncFramePreviews(frameIds = allFrames().map(({ frame }) => frame.id)) 
 }
 
 function previewTextInFrames(elementId, value) {
+  const selectionTarget = selectionTargetPayload(canvas.selection);
+  if (!selectionTarget?.runtimeTextRange) return;
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
     iframe?.contentWindow?.postMessage({
@@ -1988,6 +2251,7 @@ function previewTextInFrames(elementId, value) {
       instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
       runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
       runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      selectionTarget,
       value: String(value),
     }, "*");
   }
@@ -2105,6 +2369,20 @@ function previewPropertyInFrames(
   if (PREVIEW_STYLE_PROPERTIES.has(property)) previewStyleInFrames(elementId, property, value, scopeValue);
 }
 
+function cancelPropertyPreviewInFrames(
+  elementId,
+  property,
+  committedValue,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
+  previewPropertyInFrames(
+    elementId,
+    property,
+    PREVIEW_STYLE_PROPERTIES.has(property) ? "" : committedValue,
+    scopeValue,
+  );
+}
+
 function setGeometryPropertyInSelection(property) {
   const frameId = canvas.selection?.frameId;
   if (!frameId) return;
@@ -2124,10 +2402,43 @@ function normalizedRuntimePath(value) {
     instanceIndex: Number.isInteger(entry.instanceIndex) ? entry.instanceIndex : null,
     instanceCount: Number.isInteger(entry.instanceCount) ? entry.instanceCount : 0,
     runtimeValue: String(entry.runtimeValue || ""),
+    runtimeTextRanges: normalizeRuntimeTextRanges(entry.runtimeTextRanges),
     runtimeProperties: entry.runtimeProperties && typeof entry.runtimeProperties === "object"
       ? entry.runtimeProperties
       : {},
+    stableKey: entry.stableKey == null ? null : String(entry.stableKey),
   }));
+}
+
+function normalizeRuntimeTextRange(value) {
+  if (!value || !Number.isInteger(value.directTextIndex)) return null;
+  return {
+    runtimeTextId: value.runtimeTextId ? String(value.runtimeTextId) : null,
+    directTextIndex: value.directTextIndex,
+    textNodeIndex: Number.isInteger(value.textNodeIndex) ? value.textNodeIndex : null,
+    startOffset: Number.isInteger(value.startOffset) ? value.startOffset : 0,
+    endOffset: Number.isInteger(value.endOffset) ? value.endOffset : 0,
+    text: String(value.text || ""),
+  };
+}
+
+function normalizeRuntimeTextRanges(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(normalizeRuntimeTextRange).filter(Boolean);
+}
+
+function runtimePathIdentityMatches(candidatePath, desiredPath) {
+  const candidate = normalizedRuntimePath(candidatePath);
+  const desired = normalizedRuntimePath(desiredPath);
+  return candidate.length === desired.length && candidate.every((entry, index) => {
+    const expected = desired[index];
+    if (entry.elementId !== expected.elementId) return false;
+    if (entry.stableKey != null || expected.stableKey != null) {
+      return entry.stableKey != null && entry.stableKey === expected.stableKey;
+    }
+    return entry.instanceIndex === expected.instanceIndex
+      && entry.instanceCount === expected.instanceCount;
+  });
 }
 
 function resolveRuntimeSelection(frameId, path, depth, explicit = {}) {
@@ -2173,6 +2484,9 @@ function resolveRuntimeSelection(frameId, path, depth, explicit = {}) {
     instanceIndex: Number.isInteger(explicit.instanceIndex) ? explicit.instanceIndex : chosen?.index ?? null,
     instanceCount: Number.isInteger(explicit.instanceCount) ? explicit.instanceCount : node?.instanceCount || 0,
     runtimeValue: String(explicit.runtimeValue || chosen?.text || node?.text || ""),
+    runtimeTextRanges: normalizeRuntimeTextRanges(
+      explicit.runtimeTextRanges || chosen?.runtimeTextRanges,
+    ),
     runtimeProperties: explicit.runtimeProperties || chosen?.runtimeProperties || {},
     runtimePath: explicitPath,
   };
@@ -2180,10 +2494,13 @@ function resolveRuntimeSelection(frameId, path, depth, explicit = {}) {
 
 function selectFromPath(frameId, path, depth, {
   focus = false,
+  targetKind = "element",
+  targetId = null,
   instanceIndex = null,
   instanceCount = 0,
   runtimeId = null,
   runtimeValue = "",
+  runtimeTextRange = null,
   runtimePath = null,
 } = {}) {
   if (!path?.length) return;
@@ -2206,19 +2523,48 @@ function selectFromPath(frameId, path, depth, {
   const resolvedDepth = runtimeDepth >= 0
     ? runtimeDepth
     : Math.max(0, resolvedPath.lastIndexOf(path[boundedDepth]));
+  const ownerElementId = path[boundedDepth];
+  const element = sourceElement(ownerElementId);
+  const resolvedTarget = selectionTargetForElement(element, targetKind, targetId);
+  const resolvedTargetKind = resolvedTarget?.kind || "element";
+  const resolvedTargetId = targetId && resolvedTargetKind === targetKind
+    ? targetId
+    : resolvedTarget?.targetId || ownerElementId;
+  const targetPath = resolvedTargetKind === "text"
+    ? [...resolvedPath, resolvedTargetId]
+    : resolvedPath;
+  const resolvedRuntimeTextRange = resolvedTargetKind === "text"
+    ? normalizeRuntimeTextRange(runtimeTextRange)
+      || runtimeRangeForTextTarget(resolvedTarget, runtimeSelection.runtimeTextRanges)
+    : null;
+  const resolvedRuntimeValue = resolvedTargetKind === "text"
+    ? resolvedRuntimeTextRange?.text ?? resolvedTarget?.text ?? runtimeSelection.runtimeValue
+    : runtimeSelection.runtimeValue;
   canvas.selection = {
     frameId,
     path: resolvedPath,
-    depth: resolvedDepth,
-    elementId: path[boundedDepth],
+    targetPath,
+    depth: resolvedTargetKind === "text" ? resolvedDepth + 1 : resolvedDepth,
+    elementDepth: resolvedDepth,
+    targetId: resolvedTargetId,
+    targetKind: resolvedTargetKind,
+    elementFamily: resolvedTarget?.family || element?.elementFamily || "container",
+    parentTargetId: resolvedTarget?.parentTargetId || null,
+    ownerElementId,
+    presentationOwnerElementId: resolvedTarget?.presentationOwnerElementId || ownerElementId,
+    elementId: ownerElementId,
     instanceIndex: runtimeSelection.instanceIndex,
     instanceCount: runtimeSelection.instanceCount,
     runtimeId: runtimeSelection.runtimeId,
-    runtimeValue: runtimeSelection.runtimeValue,
+    runtimeValue: resolvedRuntimeValue,
+    runtimeTextRange: resolvedRuntimeTextRange,
+    runtimeTextRanges: normalizeRuntimeTextRanges(runtimeSelection.runtimeTextRanges),
     runtimeProperties: runtimeSelection.runtimeProperties || {},
     runtimePath: runtimeSelection.runtimePath,
   };
-  for (const id of resolvedPath.slice(0, resolvedDepth)) canvas.expandedLayers.add(id);
+  for (const id of resolvedPath.slice(0, resolvedDepth + (resolvedTargetKind === "text" ? 1 : 0))) {
+    canvas.expandedLayers.add(id);
+  }
   activateFrame(frameId);
   renderInspector({ resetBreakpoint: true });
   renderLayerNavigator();
@@ -2284,10 +2630,14 @@ function handleFrameMessage(event) {
   if (data.type === "vcc:frame-tree") {
     canvas.frameTrees.set(data.frameId, Array.isArray(data.nodes) ? data.nodes : []);
     if (data.frameId === canvas.activeFrameId) {
+      restoreSelectionToFrame(data.frameId);
       const selectedNode = (data.nodes || []).find((node) => node.id === canvas.selection?.elementId);
       const selectedInstance = selectedNode?.instances?.find((instance) => (
         instance.runtimeId === canvas.selection?.runtimeId
+      )) || selectedNode?.instances?.find((instance) => (
+        runtimePathIdentityMatches(instance.runtimePath, canvas.selection?.runtimePath)
       )) || (Number.isInteger(canvas.selection?.instanceIndex)
+        && selectedNode?.instanceCount === canvas.selection?.instanceCount
         ? selectedNode?.instances?.find((instance) => instance.index === canvas.selection.instanceIndex)
         : null);
       if (selectedInstance) {
@@ -2295,9 +2645,24 @@ function handleFrameMessage(event) {
         canvas.selection.instanceCount = selectedNode.instanceCount || 0;
         canvas.selection.runtimeId = selectedInstance.runtimeId || null;
         canvas.selection.runtimePath = normalizedRuntimePath(selectedInstance.runtimePath);
+        canvas.selection.runtimeTextRanges = normalizeRuntimeTextRanges(selectedInstance.runtimeTextRanges);
+        if (canvas.selection.targetKind === "text") {
+          const target = selectionTargetForElement(
+            sourceElement(canvas.selection.elementId),
+            "text",
+            canvas.selection.targetId,
+          );
+          canvas.selection.runtimeTextRange = runtimeRangeForTextTarget(
+            target,
+            selectedInstance.runtimeTextRanges,
+          );
+        }
       }
-      if (selectedInstance && selectedInstance.text !== canvas.selection.runtimeValue) {
-        canvas.selection.runtimeValue = selectedInstance.text;
+      const nextRuntimeValue = canvas.selection?.targetKind === "text"
+        ? canvas.selection.runtimeTextRange?.text ?? ""
+        : selectedInstance?.text ?? "";
+      if (selectedInstance && nextRuntimeValue !== canvas.selection.runtimeValue) {
+        canvas.selection.runtimeValue = nextRuntimeValue;
         if (!elements.propertyList.contains(document.activeElement)) renderInspector();
       }
       seedExpandedLayers(data.nodes || []);
@@ -2344,6 +2709,7 @@ function handleFrameMessage(event) {
   }
   if (data.type === "vcc:select" || data.type === "vcc:click") {
     selectFromPath(data.frameId, data.path, data.path.length - 1, {
+      targetKind: "element",
       instanceIndex: Number.isInteger(data.instanceIndex) ? data.instanceIndex : null,
       instanceCount: Number.isInteger(data.instanceCount) ? data.instanceCount : 0,
       runtimeId: data.runtimeId,
@@ -2353,11 +2719,17 @@ function handleFrameMessage(event) {
     return;
   }
   if (data.type === "vcc:double-click") {
+    const targetElement = sourceElement(data.id || data.targetId || data.path.at(-1));
+    const runtimeTextRange = normalizeRuntimeTextRange(data.runtimeTextRange);
+    const textTarget = textTargetForRuntimeRange(targetElement, runtimeTextRange);
     selectFromPath(data.frameId, data.path, data.path.length - 1, {
+      targetKind: textTarget ? "text" : "element",
+      targetId: textTarget?.targetId || null,
       instanceIndex: Number.isInteger(data.instanceIndex) ? data.instanceIndex : null,
       instanceCount: Number.isInteger(data.instanceCount) ? data.instanceCount : 0,
       runtimeId: data.runtimeId,
       runtimeValue: data.runtimeValue,
+      runtimeTextRange,
       runtimePath: data.runtimePath,
     });
     return;
@@ -2381,9 +2753,12 @@ function selectionIdentity(selection = canvas.selection) {
     entry.elementId,
     entry.instanceIndex,
     entry.instanceCount,
+    entry.stableKey,
   ]));
   return {
     frameId: selection.frameId,
+    targetId: selection.targetId || selection.elementId,
+    targetKind: selection.targetKind || "element",
     elementId: selection.elementId,
     runtimeId: selection.runtimeId || null,
     instanceIndex: Number.isInteger(selection.instanceIndex) ? selection.instanceIndex : null,
@@ -2397,6 +2772,8 @@ function sameSelectionIdentity(left, right = canvas.selection) {
   const b = selectionIdentity(right);
   return Boolean(a && b
     && a.frameId === b.frameId
+    && a.targetId === b.targetId
+    && a.targetKind === b.targetKind
     && a.elementId === b.elementId
     && a.runtimeId === b.runtimeId
     && a.instanceIndex === b.instanceIndex
@@ -2409,18 +2786,33 @@ function renderBreadcrumbs() {
     elements.selectionBreadcrumbs.innerHTML = "<span>单击页面中的元素开始</span>";
     return;
   }
-  elements.selectionBreadcrumbs.innerHTML = canvas.selection.path.map((id, index) => {
+  const targetPath = canvas.selection.targetPath || canvas.selection.path;
+  elements.selectionBreadcrumbs.innerHTML = targetPath.map((id, index) => {
     const separator = index === 0 ? "" : '<span class="breadcrumb-separator">›</span>';
     const source = sourceElement(id);
-    const label = compactLayerText(source?.text) || (source?.tag ? `<${source.tag}>` : "元素");
+    const textTarget = id === canvas.selection.targetId && canvas.selection.targetKind === "text";
+    const label = textTarget
+      ? compactLayerText(canvas.selection.runtimeValue) || "文字"
+      : source?.tag
+        ? `<${source.tag}>`
+        : "元素";
     return `${separator}<button type="button" data-breadcrumb-depth="${index}" data-active="${index === canvas.selection.depth}">${escapeHtml(label)}</button>`;
   }).join("");
   for (const button of elements.selectionBreadcrumbs.querySelectorAll("[data-breadcrumb-depth]")) {
-    button.addEventListener("click", () => selectFromPath(
-      canvas.selection.frameId,
-      canvas.selection.path,
-      Number(button.dataset.breadcrumbDepth),
-    ));
+    button.addEventListener("click", () => {
+      const requestedDepth = Number(button.dataset.breadcrumbDepth);
+      const textDepth = canvas.selection.targetKind === "text" ? targetPath.length - 1 : -1;
+      if (requestedDepth === textDepth) {
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth,
+          { targetKind: "text" },
+        );
+        return;
+      }
+      selectFromPath(canvas.selection.frameId, canvas.selection.path, requestedDepth, { targetKind: "element" });
+    });
   }
 }
 
@@ -2450,6 +2842,9 @@ function renderBreakpointOptions() {
 }
 
 function selectionObject(element) {
+  if (canvas.selection?.targetKind === "text") {
+    return { current: "这段文字", plural: "文字" };
+  }
   const labels = {
     article: { current: "这个卡片", plural: "卡片" },
     button: { current: "这个按钮", plural: "按钮" },
@@ -2597,13 +2992,32 @@ function propertyControl(element, property, definition, width) {
     `;
   }
   if (definition.kind === "enum") {
+    const optionLabels = {
+      fontFamily: {
+        "sans-serif": "无衬线 · Sans",
+        serif: "衬线 · Serif",
+        monospace: "等宽 · Mono",
+      },
+      textAlign: {
+        start: "起始",
+        left: "左对齐",
+        center: "居中",
+        right: "右对齐",
+        end: "结束",
+        justify: "两端对齐",
+      },
+    };
+    const knownValue = definition.allowedValues.some((option) => option === value);
+    const currentOption = knownValue ? "" : (
+      `<option value="${escapeHtml(value)}" selected disabled>当前 · ${escapeHtml(value)}</option>`
+    );
     const options = definition.allowedValues.map((option) => (
-      `<option value="${escapeHtml(option)}"${option === value ? " selected" : ""}>${escapeHtml(option)}</option>`
+      `<option value="${escapeHtml(option)}"${option === value ? " selected" : ""}>${escapeHtml(optionLabels[property]?.[option] || option)}</option>`
     )).join("");
     return `
       <div class="property-row" data-property-row="${property}">
         <div class="property-meta"><strong>${escapeHtml(definition.label)}</strong><span>${escapeHtml(source)}</span></div>
-        <select class="property-input" data-property="${property}" data-kind="enum">${options}</select>
+        <select class="property-input" data-property="${property}" data-kind="enum">${currentOption}${options}</select>
       </div>
     `;
   }
@@ -2862,9 +3276,15 @@ function renderInspector({ resetBreakpoint = false } = {}) {
     return;
   }
 
-  elements.selectionTitle.textContent = canvas.selection.runtimeValue || element.text || `<${element.tag}>`;
-  elements.sourceLocation.textContent = element.text || `<${element.tag}>`;
-  elements.layoutMode.textContent = element.layout;
+  const selectedTargetKind = canvas.selection.targetKind || "element";
+  const selectedElementFamily = canvas.selection.elementFamily || element.elementFamily || "container";
+  elements.selectionTitle.textContent = selectedTargetKind === "text"
+    ? canvas.selection.runtimeValue || element.text || "文字"
+    : `<${element.tag}>`;
+  elements.sourceLocation.textContent = selectedTargetKind === "text"
+    ? `文字 · <${element.tag}>`
+    : `<${element.tag}>`;
+  elements.layoutMode.textContent = selectedTargetKind === "text" ? "文字" : element.layout;
   elements.selectionDepth.textContent = `层级 ${canvas.selection.depth}`;
   if (resetBreakpoint) {
     elements.codeScope.value = "instance";
@@ -2875,18 +3295,25 @@ function renderInspector({ resetBreakpoint = false } = {}) {
 
   const propertyWidth = breakpointPreviewWidth(elements.breakpointScope.value);
 
-  const hasAlignmentControl = element.layout === "flex" && (
+  const hasAlignmentControl = selectedTargetKind === "element" && element.layout === "flex" && (
     !livePreview
     || ["alignItems", "justifyContent"].every((property) => element.editableProperties?.includes(property))
   );
   const propertyEntries = Object.entries(element.properties).filter(([property]) => (
-    !["alignItems", "justifyContent"].includes(property)
+    propertyAppliesToSelectionTarget(
+      canvas.server.styleDefinitions[property],
+      selectedTargetKind,
+      selectedElementFamily,
+    )
+    && !["alignItems", "justifyContent"].includes(property)
     && !(hasAlignmentControl && property === "gap")
     && !COMPACT_SPACING_PROPERTIES.has(property)
   ));
   const propertyControls = [
     hasAlignmentControl ? alignmentControl(element, propertyWidth) : "",
-    ...spacingPropertyControls(element, propertyWidth, livePreview),
+    ...(selectedTargetKind === "element"
+      ? spacingPropertyControls(element, propertyWidth, livePreview)
+      : []),
     ...propertyEntries.map(([property]) => propertyControl(
         element,
         property,
@@ -2894,11 +3321,21 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         propertyWidth,
       )),
   ].filter(Boolean);
-  const layoutOwnerNotes = Object.entries(element.layoutPropertyOwners || {}).map(([property, owner]) => (
-    `<div class="property-owner-note"><strong>${property === "gap" ? "元素间距" : escapeHtml(property)}来自父级布局</strong><span>${escapeHtml(owner.sourceId || owner.ownerElementId)}</span></div>`
-  ));
-  elements.propertyList.innerHTML = propertyControls.length || layoutOwnerNotes.length
-    ? [...propertyControls, ...layoutOwnerNotes].filter(Boolean).join("")
+  const runtimeTextContext = selectedTargetKind === "text"
+    ? normalizeRuntimeTextRange(canvas.selection?.runtimeTextRange)
+    : null;
+  const runtimeTextContextAttributes = runtimeTextContext
+    ? ` data-runtime-text-id="${escapeHtml(runtimeTextContext.runtimeTextId || "")}" data-runtime-text-index="${runtimeTextContext.directTextIndex}" data-runtime-text-start="${runtimeTextContext.startOffset}" data-runtime-text-end="${runtimeTextContext.endOffset}"`
+    : "";
+  const contextNotes = selectedTargetKind === "element"
+    ? Object.entries(element.layoutPropertyOwners || {}).map(([property, owner]) => (
+        `<div class="property-owner-note"><strong>${property === "gap" ? "元素间距" : escapeHtml(property)}来自父级布局</strong><span>${escapeHtml(owner.sourceId || owner.ownerElementId)}</span></div>`
+      ))
+    : [
+        `<div class="property-owner-note"${runtimeTextContextAttributes}><strong>文字呈现所有者</strong><span>${escapeHtml(element.sourceId || element.id)} · &lt;${escapeHtml(element.tag)}&gt;</span></div>`,
+      ];
+  elements.propertyList.innerHTML = propertyControls.length || contextNotes.length
+    ? [...propertyControls, ...contextNotes].filter(Boolean).join("")
     : '<div class="empty-state"><strong>暂时不能修改这个元素</strong><span>系统无法安全保存这个位置的修改，请选择相邻层级重试。</span></div>';
   const renderedSelection = canvas.selection ? {
     ...canvas.selection,
@@ -2943,7 +3380,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
           input.value = committedValue;
           if (sameSelectionIdentity(renderedSelection)
             && (["text", "enum"].includes(input.dataset.kind) || input.type === "number")) {
-            previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+            cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           }
           handleActionError(error);
         })
@@ -2957,7 +3394,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") commit();
@@ -2969,7 +3406,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if (event.key === "Enter") {
@@ -2986,7 +3423,7 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          previewPropertyInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
           return;
         }
         if (event.key !== "Enter") return;
@@ -3102,6 +3539,7 @@ async function applyProperty(property, value, {
   const plan = responsivePropertyUpdates(element, property, value, frame, scopeValue);
   const common = {
     elementId: element.id,
+    selectionTarget: selectionTargetPayload(selection),
     expectedHash: element.sourceHash || canvas.server.sourceHash,
     mappingRevision: element.mappingRevision,
     locatorFingerprint: element.locatorFingerprint,
@@ -3180,6 +3618,7 @@ async function applyAlignment(horizontal, vertical) {
       locatorFingerprint: element.locatorFingerprint,
       updates: updates.map((update) => ({
         elementId: element.id,
+        selectionTarget: selectionTargetPayload(selection),
         expectedHash: element.sourceHash,
         mappingRevision: element.mappingRevision,
         locatorFingerprint: element.locatorFingerprint,
@@ -3227,6 +3666,7 @@ async function applyAbsoluteMove(data) {
     const value = normalizePixelValue(property, Math.max(0, current + delta * direction));
     updates.push(...responsivePropertyUpdates(element, property, value, entry.frame).updates.map((update) => ({
       elementId: element.id,
+      selectionTarget: selectionTargetPayload(canvas.selection),
       mappingRevision: element.mappingRevision,
       locatorFingerprint: element.locatorFingerprint,
       runtimeValue: canvas.selection?.runtimeValue || null,
@@ -3276,6 +3716,7 @@ async function applyGapDrag(data) {
       locatorFingerprint: element.locatorFingerprint,
       updates: plan.updates.map((update) => ({
         elementId: element.id,
+        selectionTarget: selectionTargetPayload(canvas.selection),
         expectedHash: element.sourceHash || canvas.server.sourceHash,
         mappingRevision: element.mappingRevision,
         locatorFingerprint: element.locatorFingerprint,
@@ -3837,14 +4278,58 @@ function bindControls() {
       closeColorPicker();
       return;
     }
-    if (event.target.matches("input, textarea, select")) return;
+    if (event.target.matches("input, textarea, select, button, [contenteditable]")) return;
     if (event.code === "Space") {
       event.preventDefault();
       setSpacePanPressed(true);
     }
+    if (event.key === "Enter" && event.shiftKey && canvas.selection) {
+      event.preventDefault();
+      if (canvas.selection.targetKind === "text") {
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth,
+          { targetKind: "element" },
+        );
+      } else if (canvas.selection.elementDepth > 0) {
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth - 1,
+          { targetKind: "element" },
+        );
+      }
+    } else if (event.key === "Enter" && canvas.selection?.targetKind === "element") {
+      const element = elementForSelection();
+      const textTargets = selectionTextTargets(element);
+      if (textTargets.length === 1) {
+        event.preventDefault();
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth,
+          { targetKind: "text", targetId: textTargets[0].targetId },
+        );
+      }
+    }
     if (event.key === "Escape" && canvas.selection) {
-      if (canvas.selection.depth > 0) selectFromPath(canvas.selection.frameId, canvas.selection.path, canvas.selection.depth - 1);
-      else clearSelection();
+      event.preventDefault();
+      if (canvas.selection.targetKind === "text") {
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth,
+          { targetKind: "element" },
+        );
+      } else if (canvas.selection.elementDepth > 0) {
+        selectFromPath(
+          canvas.selection.frameId,
+          canvas.selection.path,
+          canvas.selection.elementDepth - 1,
+          { targetKind: "element" },
+        );
+      } else clearSelection();
     }
     if (event.key.toLowerCase() === "h") document.querySelector('[data-tool="hand"]').click();
     if (event.key.toLowerCase() === "v") document.querySelector('[data-tool="select"]').click();

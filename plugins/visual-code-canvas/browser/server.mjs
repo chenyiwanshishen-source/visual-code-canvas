@@ -34,6 +34,7 @@ import {
   readOnlyReasonForErrorCode,
 } from "./lib/property-protocol.mjs";
 import { discoverNextAppPages } from "./lib/route-discovery.mjs";
+import { targetKindForProperty } from "./public/selection-targets.js";
 
 const CURRENT_LIVE_PHASE = "M3-A4.9-selected-instance-geometry";
 
@@ -89,7 +90,70 @@ function retryBoundaryError(reasonCode, message, code = "SOURCE_CONFLICT") {
   }), { statusCode: 409, code });
 }
 
+export function verifySelectionTargetForUpdate(mappedElement, update) {
+  const supplied = update?.selectionTarget;
+  const expectedKind = targetKindForProperty(update.property);
+  if (!supplied) {
+    const publishedTextTargets = mappedElement?.selectionTargets?.texts || [];
+    if (expectedKind === "text" && publishedTextTargets.length > 0) {
+      throw boundaryError(createBoundaryDecision({
+        reason: createReadOnlyReason(
+          "AMBIGUOUS_SOURCE",
+          `当前 ${update.property || "文字属性"} 缺少 SelectionTarget 证明，已停止写入。`,
+        ),
+      }));
+    }
+    return null;
+  }
+  const candidates = expectedKind === "text"
+    ? mappedElement?.selectionTargets?.texts || []
+    : [mappedElement?.selectionTargets?.element].filter(Boolean);
+  const expected = candidates.find((target) => target.targetId === supplied.targetId) || null;
+  const sameRange = expectedKind !== "text" || (
+    expected?.sourceRange?.start === supplied.sourceRange?.start
+    && expected?.sourceRange?.end === supplied.sourceRange?.end
+  );
+  const runtimeRange = supplied.runtimeTextRange;
+  const sameDirectTextIndex = expectedKind !== "text" || (
+    expected?.directTextIndex === supplied.directTextIndex
+    && runtimeRange != null
+    && runtimeRange.directTextIndex === expected.directTextIndex
+    && Number.isInteger(runtimeRange.textNodeIndex)
+    && Number.isInteger(runtimeRange.startOffset)
+    && Number.isInteger(runtimeRange.endOffset)
+    && runtimeRange.startOffset >= 0
+    && runtimeRange.endOffset > runtimeRange.startOffset
+    && typeof runtimeRange.runtimeTextId === "string"
+    && runtimeRange.runtimeTextId.length > 0
+    && (
+      expected?.text == null
+      || String(runtimeRange.text || "").replace(/\s+/g, " ").trim()
+        === String(expected.text).replace(/\s+/g, " ").trim()
+    )
+  );
+  if (
+    supplied.version !== 1
+    || supplied.targetKind !== expectedKind
+    || !expected
+    || supplied.ownerElementId !== mappedElement.id
+    || supplied.ownerElementId !== expected.ownerElementId
+    || supplied.presentationOwnerElementId !== expected.presentationOwnerElementId
+    || supplied.elementFamily !== expected.family
+    || !sameRange
+    || !sameDirectTextIndex
+  ) {
+    throw boundaryError(createBoundaryDecision({
+      reason: createReadOnlyReason(
+        "AMBIGUOUS_SOURCE",
+        `当前 ${update.property || "属性"} 与 SelectionTarget 身份或 owner 不一致，已停止写入。`,
+      ),
+    }));
+  }
+  return expected;
+}
+
 function verifiedBoundaryDecision(mappedElement, update) {
+  verifySelectionTargetForUpdate(mappedElement, update);
   const published = mappedElement?.propertyBoundaryDecisions?.[update.property]
     || createBoundaryDecision({
       reason: createReadOnlyReason(
@@ -1376,6 +1440,10 @@ function createRequestHandler(context) {
       }
       if (request.method === "GET" && url.pathname === "/color-utils.js") {
         await sendStatic(response, "color-utils.js");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/selection-targets.js") {
+        await sendStatic(response, "selection-targets.js");
         return;
       }
       if (request.method === "GET" && url.pathname === "/styles.css") {

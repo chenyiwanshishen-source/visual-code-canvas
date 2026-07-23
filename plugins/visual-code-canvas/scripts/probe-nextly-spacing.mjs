@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { startVisualCodeCanvasBrowser } from "../browser/server.mjs";
+import { targetKindForProperty } from "../browser/public/selection-targets.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = resolve(here, "../../..");
@@ -14,8 +15,44 @@ const expectedTokens = ["pt-[11px]", "-ml-[7px]", "gap-y-[9px]", "gap-x-[13px]"]
 let runtime = null;
 
 async function requestJson(path, options, expectedStatus = 200) {
+  let requestOptions = options;
+  if (options?.body && (path === "/api/style" || path === "/api/styles")) {
+    const requestBody = JSON.parse(options.body);
+    const state = await (await fetch(new URL("/api/state", runtime.url))).json();
+    const withSelectionTarget = (update) => {
+      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
+      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      if (!target) return update;
+      const text = target.text ?? "runtime-probe";
+      return {
+        ...update,
+        selectionTarget: {
+          version: 1,
+          targetId: target.targetId,
+          targetKind: target.kind,
+          elementFamily: target.family,
+          ownerElementId: target.ownerElementId,
+          presentationOwnerElementId: target.presentationOwnerElementId,
+          sourceRange: target.sourceRange,
+          directTextIndex: target.directTextIndex,
+          runtimeTextRange: {
+            runtimeTextId: `probe:${target.targetId}`,
+            directTextIndex: target.directTextIndex,
+            textNodeIndex: target.directTextIndex,
+            startOffset: 0,
+            endOffset: Math.max(1, text.length),
+            text,
+          },
+        },
+      };
+    };
+    if (Array.isArray(requestBody.updates)) requestBody.updates = requestBody.updates.map(withSelectionTarget);
+    else Object.assign(requestBody, withSelectionTarget(requestBody));
+    requestOptions = { ...options, body: JSON.stringify(requestBody) };
+  }
   const response = await fetch(new URL(path, runtime.url), {
-    ...options,
+    ...requestOptions,
     headers: { "Content-Type": "application/json" },
   });
   const payload = await response.json();
@@ -164,8 +201,9 @@ try {
     && element.sourceId
     && typeof element.className === "string"
     && element.className.length > 0
+    && element.selectionTargets?.texts?.length === 1
     && typographyHtml.includes(element.className)
-    && ["fontWeight", "lineHeight", "letterSpacing"].every((property) => (
+    && ["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign"].every((property) => (
       element.editableProperties?.includes(property)
       && element.writeTargets?.[property]?.sourceAdapter === "tailwind-static-class"
     ))
@@ -186,13 +224,15 @@ try {
         { elementId: typographyTarget.id, property: "fontWeight", value: "700", breakpoint: "base", codeScope: "instance" },
         { elementId: typographyTarget.id, property: "lineHeight", value: 27.5, breakpoint: "base", codeScope: "instance" },
         { elementId: typographyTarget.id, property: "letterSpacing", value: -0.4, breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "fontFamily", value: "serif", breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "textAlign", value: "right", breakpoint: "base", codeScope: "instance" },
       ],
     }),
   });
   const typographySource = await readFile(typographySourcePath, "utf8");
-  const typographyTokens = ["font-bold", "leading-[27.5px]", "-tracking-[0.4px]"];
+  const typographyTokens = ["font-bold", "leading-[27.5px]", "-tracking-[0.4px]", "font-serif", "text-right"];
   if (
-    typography.changes.length !== 3
+    typography.changes.length !== 5
     || !typographyTokens.every((token) => typographySource.includes(token))
     || typography.model.elements.find((element) => element.id === typographyTarget.id)?.locatorFingerprint !== typographyTarget.locatorFingerprint
   ) {
@@ -211,6 +251,7 @@ try {
   const rangeHtml = await waitForHtml(rangeState.project.runtime.baseUrl, () => true);
   const rangeTarget = rangeState.model.elements.find((element) => (
     element.locatorStatus === "stable"
+    && element.selectionTargets?.texts?.length === 1
     && element.editableProperties?.includes("fontSize")
     && element.writeTargets?.fontSize?.sourceAdapter === "tailwind-static-class"
     && !element.writeTargets?.fontSize?.repeat
@@ -275,6 +316,7 @@ try {
       "nextly-spacing-undo-redo",
       "nextly-typography-computed-property-target",
       "nextly-font-weight-line-height-letter-spacing-commit-diff-hmr",
+      "nextly-font-family-text-align-commit-diff-hmr",
       "nextly-typography-stable-locator-undo",
       "nextly-current-viewport-xl-2xl-atomic-writeback",
       "nextly-current-viewport-range-undo",

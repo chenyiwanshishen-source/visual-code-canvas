@@ -124,9 +124,16 @@ input, textarea, select { user-select: text; }
   justify-content: space-between;
   min-width: 100%;
   gap: 20px;
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: #344238;
+  font: inherit;
   font-size: 12px;
+  text-align: left;
   white-space: nowrap;
+  cursor: pointer;
 }
 
 .frame-label strong { font-weight: 650; }

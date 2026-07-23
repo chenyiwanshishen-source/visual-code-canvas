@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
 import MagicString from "magic-string";
 import { canvasGeometryRuntimeSource } from "./canvas-geometry-runtime.mjs";
+import { createSelectionTargets } from "../public/selection-targets.js";
 import {
   BREAKPOINTS,
   HREF_DEFINITION,
@@ -254,12 +255,29 @@ function analyzeDirectText(element, textDataBinding = null) {
       meaningful.push({ type: "nested", child });
     }
   }
+  let directTextIndex = 0;
+  const textTargets = meaningful.flatMap((entry, index) => {
+    if (entry.type !== "static") return [];
+    const node = entry.candidate.node;
+    if (node?.start == null || node?.end == null) return [];
+    const targetDirectTextIndex = directTextIndex;
+    directTextIndex += 1;
+    return [{
+      identity: `${node.start}-${node.end}-${index}`,
+      directTextIndex: targetDirectTextIndex,
+      sourceRange: { start: node.start, end: node.end },
+      sourceKind: entry.candidate.kind,
+      text: entry.candidate.text,
+      writable: false,
+    }];
+  });
 
   if (meaningful.length === 0) {
-    return { editableText: null, property: null, readOnlyReason: null };
+    return { editableText: null, property: null, readOnlyReason: null, textTargets };
   }
   if (meaningful.length === 1 && meaningful[0].type === "static") {
     const editableText = meaningful[0].candidate;
+    textTargets[0].writable = true;
     return {
       editableText,
       property: createResolvedProperty(TEXT_CONTENT_DEFINITION, {
@@ -270,6 +288,7 @@ function analyzeDirectText(element, textDataBinding = null) {
         },
       }),
       readOnlyReason: null,
+      textTargets,
     };
   }
   if (
@@ -286,6 +305,15 @@ function analyzeDirectText(element, textDataBinding = null) {
       token: "JSXStaticData",
       binding: textDataBinding,
     };
+    const dataNode = meaningful[0].child;
+    textTargets.push({
+      identity: `${dataNode.start}-${dataNode.end}-data`,
+      directTextIndex: 0,
+      sourceRange: { start: dataNode.start, end: dataNode.end },
+      sourceKind: "jsx-static-data",
+      text: null,
+      writable: true,
+    });
     return {
       editableText,
       property: createResolvedProperty(TEXT_CONTENT_DEFINITION, {
@@ -296,6 +324,7 @@ function analyzeDirectText(element, textDataBinding = null) {
         },
       }),
       readOnlyReason: null,
+      textTargets,
     };
   }
 
@@ -322,6 +351,7 @@ function analyzeDirectText(element, textDataBinding = null) {
       },
     }),
     readOnlyReason,
+    textTargets,
   };
 }
 
@@ -542,6 +572,12 @@ function propertiesForElement(node, classes, {
     return /^text-\[(?:currentColor|inherit|initial|unset)\]$/i.test(parsed.token);
   }) || null;
   const unsupportedTypographyTokens = Object.fromEntries([
+    ["fontFamily", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^font-.+/.test(parsed.token)
+        && !STYLE_DEFINITIONS.fontFamily.tokenPattern.test(parsed.token)
+        && !STYLE_DEFINITIONS.fontWeight.tokenPattern.test(parsed.token);
+    })],
     ["fontWeight", classes.find((fullToken) => {
       const parsed = splitResponsiveToken(fullToken);
       return /^font-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.fontWeight.tokenPattern.test(parsed.token);
@@ -559,9 +595,11 @@ function propertiesForElement(node, classes, {
     properties.color = emptyStyleProperty(STYLE_DEFINITIONS.color);
   }
   if (textAnalysis.property) {
+    properties.fontFamily ||= emptyStyleProperty(STYLE_DEFINITIONS.fontFamily);
     properties.fontWeight ||= emptyStyleProperty(STYLE_DEFINITIONS.fontWeight);
     properties.lineHeight ||= emptyStyleProperty(STYLE_DEFINITIONS.lineHeight);
     properties.letterSpacing ||= emptyStyleProperty(STYLE_DEFINITIONS.letterSpacing);
+    properties.textAlign ||= emptyStyleProperty(STYLE_DEFINITIONS.textAlign);
   }
   if (layout === "flex") {
     properties.alignItems ||= emptyStyleProperty(STYLE_DEFINITIONS.alignItems);
@@ -590,6 +628,7 @@ function propertiesForElement(node, classes, {
   }
   return {
     editableText,
+    textTargets: textAnalysis.textTargets,
     editableHref: hrefAnalysis.editableHref,
     editableTarget: targetAnalysis.editableTarget,
     targetHasSafeBlankRel: targetAnalysis.hasSafeBlankRel,
@@ -1738,6 +1777,7 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
         const classes = classAttribute.value.value.trim().split(/\s+/).filter(Boolean);
         const {
           editableText,
+          textTargets,
           editableHref,
           editableTarget,
           targetHasSafeBlankRel,
@@ -1747,9 +1787,18 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
           layout,
           properties,
         } = propertiesForElement(node, classes, { completeSpacing: true });
+        const tag = tagName(opening);
         const sourceId = `${relativePath}:${opening.loc.start.line}:${opening.loc.start.column + 1}`;
         const sourceHash = hashSource(source);
         const locatorFingerprint = `fixture-${id}-${opening.start}`;
+        const selectionTargets = createSelectionTargets({
+          elementId: id,
+          parentElementId: parentId,
+          tagName: tag,
+          inputType: stringAttribute(opening, "type"),
+          textNodes: textTargets,
+          sourceRange: { start: opening.start, end: opening.end },
+        });
         const propertyReadOnlyReasons = {
           ...(textReadOnlyReason ? { textContent: textReadOnlyReason } : {}),
           ...(hrefReadOnlyReason ? { href: hrefReadOnlyReason } : {}),
@@ -1793,7 +1842,9 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
           id,
           parentId,
           depth,
-          tag: tagName(opening),
+          tag,
+          elementFamily: selectionTargets.element.family,
+          selectionTargets,
           text: directText(node),
           classes,
           className: classAttribute.value.value,
@@ -1924,6 +1975,14 @@ function liveModelFromAnalysis(source, analysis, {
       ));
     }
     const sourceId = `${relativePath}:${opening.loc.start.line}:${opening.loc.start.column + 1}`;
+    const selectionTargets = createSelectionTargets({
+      elementId: id,
+      parentElementId: parentId,
+      tagName: tag,
+      inputType: stringAttribute(opening, "type"),
+      textNodes: details.textTargets,
+      sourceRange: { start: opening.start, end: opening.end },
+    });
     const authoredPropertyOwners = Object.fromEntries(Object.entries(details.properties)
           .filter(([property]) => ["textContent", "href", "target"].includes(property) || Boolean(staticClassName))
           .filter(([, definition]) => definition.scopes && Object.keys(definition.scopes).length > 0)
@@ -2012,6 +2071,8 @@ function liveModelFromAnalysis(source, analysis, {
       parentId,
       depth,
       tag,
+      elementFamily: selectionTargets.element.family,
+      selectionTargets,
       text: directText(node),
       classes,
       className: staticClassName ? staticClassName.value : null,
@@ -2963,8 +3024,10 @@ function inlineStyle(element, width) {
     paddingBottom: styleValue(element, "paddingBottom", width) != null ? `${styleValue(element, "paddingBottom", width)}px` : undefined,
     fontSize: styleValue(element, "fontSize", width) != null ? `${styleValue(element, "fontSize", width)}px` : classes.includes("text-xs") ? "12px" : classes.includes("text-sm") ? "14px" : classes.includes("text-xl") ? "20px" : undefined,
     fontWeight: styleValue(element, "fontWeight", width) || (classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined),
+    fontFamily: styleValue(element, "fontFamily", width),
     lineHeight: styleValue(element, "lineHeight", width) != null ? `${styleValue(element, "lineHeight", width)}px` : classes.includes("leading-6") ? "24px" : undefined,
     letterSpacing: styleValue(element, "letterSpacing", width) != null ? `${styleValue(element, "letterSpacing", width)}px` : classes.includes("tracking-wide") ? ".06em" : undefined,
+    textAlign: styleValue(element, "textAlign", width),
     textTransform: classes.includes("uppercase") ? "uppercase" : undefined,
     border: classes.includes("border") ? "1px solid #e2e8f0" : undefined,
     boxShadow: classes.includes("shadow-sm") ? "0 18px 42px rgba(15, 23, 42, .10)" : undefined,
@@ -3023,7 +3086,7 @@ export function renderPreviewDocument(source, {
       body { margin: 0; padding: 48px 32px; background: #f8fafc; color: #0f172a; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
       [data-vcc-id] { transition: outline-color .12s ease, box-shadow .12s ease; }
       [data-vcc-hover="true"] { outline: 1px solid #60a5fa !important; outline-offset: 2px; }
-      [data-vcc-selected="true"] { outline: 2px solid #2563eb !important; outline-offset: 2px; }
+      html[data-vcc-interaction-mode="edit"] ::selection { background: transparent !important; color: inherit !important; }
       html[data-vcc-space-pan="true"], html[data-vcc-space-pan="true"] * { cursor: grab !important; }
       html[data-vcc-frame-panning="true"], html[data-vcc-frame-panning="true"] * { cursor: grabbing !important; }
       .vcc-gap-handle { position: fixed; z-index: 9999; display: grid; place-items: center; min-width: 18px; min-height: 12px; border: 1px solid rgba(124, 58, 237, .55); border-radius: 4px; background: rgba(139, 92, 246, .20); color: #5b21b6; font: 9px/1 Inter, system-ui, sans-serif; cursor: ns-resize; user-select: none; }
@@ -3041,6 +3104,7 @@ export function renderPreviewDocument(source, {
         const isApplePlatform = /Mac|iPhone|iPad|iPod/i.test(platform);
         let depth = 0;
         let selectedId = null;
+        let selectedSelectionTarget = null;
         let hoverTarget = null;
         let interactionMode = "edit";
         let absoluteDrag = null;
@@ -3062,6 +3126,11 @@ export function renderPreviewDocument(source, {
 
         function post(type, payload = {}) {
           parent.postMessage({ type, frameId, ...payload }, "*");
+        }
+
+        function clearNativeTextSelection() {
+          const selection = globalThis.getSelection?.();
+          if (selection?.rangeCount) selection.removeAllRanges();
         }
 
         function navigationSnapshot(reason) {
@@ -3220,18 +3289,23 @@ export function renderPreviewDocument(source, {
         });
         window.__VCC_GEOMETRY_DEBUG__ = () => geometry.debugSnapshot();
 
-        function markSelection(id) {
+        function markSelection(id, selectionTarget = selectedSelectionTarget) {
           clearAttribute("data-vcc-selected");
           selectedId = id;
+          selectedSelectionTarget = selectionTarget;
           if (interactionMode !== "edit") {
             removeGapHandles();
             geometry.setSelection(null);
             return;
           }
           const element = id ? document.querySelector('[data-vcc-id="' + CSS.escape(id) + '"]') : null;
-          if (element) element.dataset.vccSelected = "true";
           renderGapHandles(element);
-          geometry.setSelection(element ? { id } : null);
+          geometry.setSelection(element ? {
+            id,
+            targetKind: selectionTarget?.targetKind || "element",
+            directTextIndex: selectionTarget?.directTextIndex ?? null,
+            runtimeTextRange: selectionTarget?.runtimeTextRange || null,
+          } : null);
         }
 
         function removeGapHandles() {
@@ -3324,12 +3398,19 @@ export function renderPreviewDocument(source, {
           });
         }, { capture: true });
 
+        document.addEventListener("selectstart", (event) => {
+          if (interactionMode !== "edit" || event.target.closest?.("input, textarea, [contenteditable]")) return;
+          event.preventDefault();
+        }, { capture: true });
+
         document.addEventListener("dblclick", (event) => {
           if (interactionMode !== "edit") return;
           const path = editablePath(event.target);
           if (path.length === 0) return;
           event.preventDefault();
           event.stopPropagation();
+          clearNativeTextSelection();
+          requestAnimationFrame(clearNativeTextSelection);
           post("vcc:double-click", { path });
         });
 
@@ -3390,6 +3471,7 @@ export function renderPreviewDocument(source, {
             post("vcc:frame-activate");
           }
           if (interactionMode !== "edit" || event.button !== 0 || spacePanPressed || framePan || event.target.closest?.(".vcc-gap-handle")) return;
+          clearNativeTextSelection();
           const path = editablePath(event.target);
           if (path.length === 0) {
             post("vcc:clear-selection");
@@ -3429,7 +3511,7 @@ export function renderPreviewDocument(source, {
           }
           if (event.data.type === "vcc:set-selection") {
             depth = event.data.depth || 0;
-            markSelection(event.data.elementId || null);
+            markSelection(event.data.elementId || null, event.data.selectionTarget || null);
             return;
           }
           if (event.data.type === "vcc:set-interaction-mode") {
@@ -3478,7 +3560,7 @@ export function renderPreviewDocument(source, {
           if (event.data.type === "vcc:preview-style") {
             const element = document.querySelector('[data-vcc-id="' + CSS.escape(event.data.elementId || "") + '"]');
             const property = String(event.data.property || "");
-            const allowed = new Set(["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "rowGap", "columnGap"]);
+            const allowed = new Set(["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "rowGap", "columnGap", "fontFamily", "textAlign"]);
             if (element && allowed.has(property)) element.style[property] = String(event.data.value ?? "");
             geometry.refresh();
             return;

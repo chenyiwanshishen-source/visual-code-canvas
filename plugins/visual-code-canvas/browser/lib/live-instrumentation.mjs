@@ -41,6 +41,27 @@ export function runtimeInstancePathMatches(candidatePath, desiredPath) {
     ));
 }
 
+export function runtimeTextRangesFromChildNodes(childNodes) {
+  let directTextIndex = 0;
+  return Array.from(childNodes || []).flatMap((node, textNodeIndex) => {
+    if (node?.nodeType !== 3) return [];
+    const rawText = String(node.nodeValue || "");
+    const text = rawText.replace(/\s+/g, " ").trim();
+    if (!text) return [];
+    const leadingWhitespace = rawText.length - rawText.trimStart().length;
+    const trailingWhitespace = rawText.length - rawText.trimEnd().length;
+    const range = {
+      directTextIndex,
+      textNodeIndex,
+      startOffset: leadingWhitespace,
+      endOffset: rawText.length - trailingWhitespace,
+      text,
+    };
+    directTextIndex += 1;
+    return [range];
+  });
+}
+
 function normalizeRelativePath(value) {
   return value.split(sep).join("/");
 }
@@ -70,6 +91,7 @@ export function bridgeSource() {
   return `(() => {
   ${canvasGeometryRuntimeSource()}
   const runtimeInstancePathMatches = ${runtimeInstancePathMatches.toString()};
+  const runtimeTextRangesFromChildNodes = ${runtimeTextRangesFromChildNodes.toString()};
   const normalizeCssColorToHex = ${normalizeCssColorToHex.toString()};
   if (window.__VCC_LIVE_BRIDGE__) return;
   window.__VCC_LIVE_BRIDGE__ = true;
@@ -80,6 +102,7 @@ export function bridgeSource() {
   let selectedId = null;
   let selectedInstanceIndex = null;
   let selectedRuntimeId = null;
+  let selectedSelectionTarget = null;
   let runtimeIdCounter = 0;
   const runtimeIds = new WeakMap();
   let hoverId = null;
@@ -96,7 +119,7 @@ export function bridgeSource() {
   style.textContent = [
     '[data-vcc-source-id]{transition:outline-color .12s ease,box-shadow .12s ease}',
     '[data-vcc-live-hover="true"]{outline:1px solid #60a5fa!important;outline-offset:2px}',
-    '[data-vcc-live-selected="true"]{outline:2px solid #2563eb!important;outline-offset:2px}',
+    'html[data-vcc-interaction-mode="edit"] ::selection{background:transparent!important;color:inherit!important}',
     'html[data-vcc-space-pan="true"],html[data-vcc-space-pan="true"] *{cursor:grab!important}',
     'html[data-vcc-frame-panning="true"],html[data-vcc-frame-panning="true"] *{cursor:grabbing!important}',
   ].join("");
@@ -114,6 +137,11 @@ export function bridgeSource() {
     if (value == null) delete target.dataset[name];
     else target.dataset[name] = value;
     return true;
+  }
+
+  function clearNativeTextSelection() {
+    const selection = globalThis.getSelection?.();
+    if (selection?.rangeCount) selection.removeAllRanges();
   }
 
   if (!mountBridgeStyle()) addEventListener("DOMContentLoaded", mountBridgeStyle, { once: true });
@@ -231,6 +259,29 @@ export function bridgeSource() {
     return String(explicit || direct || "").replace(/\\s+/g, " ").trim().slice(0, 80);
   }
 
+  function runtimeTextRanges(element) {
+    if (!element) return [];
+    const ownerRuntimeId = runtimeId(element);
+    return runtimeTextRangesFromChildNodes(element.childNodes).map((range) => ({
+      ...range,
+      runtimeTextId: ownerRuntimeId + ":text:" + range.directTextIndex,
+    }));
+  }
+
+  function runtimeTextRangeAtPoint(element, clientX, clientY) {
+    const ranges = runtimeTextRanges(element);
+    if (!ranges.length) return null;
+    const caretPosition = document.caretPositionFromPoint?.(clientX, clientY) || null;
+    const caretRange = caretPosition ? null : document.caretRangeFromPoint?.(clientX, clientY) || null;
+    const textNode = caretPosition?.offsetNode || caretRange?.startContainer || null;
+    if (textNode?.parentNode === element && textNode.nodeType === 3) {
+      const textNodeIndex = Array.from(element.childNodes).indexOf(textNode);
+      const matched = ranges.find((range) => range.textNodeIndex === textNodeIndex);
+      if (matched) return matched;
+    }
+    return ranges.length === 1 ? ranges[0] : null;
+  }
+
   function sourceInstances(id) {
     if (!id) return [];
     return [...document.querySelectorAll('[data-vcc-source-id="' + CSS.escape(id) + '"]')];
@@ -276,10 +327,12 @@ export function bridgeSource() {
       columnGap: pixel(computed.columnGap),
       backgroundColor: normalizeCssColorToHex(computed.backgroundColor),
       fontSize: pixel(computed.fontSize),
+      fontFamily: computed.fontFamily,
       fontWeight: computed.fontWeight,
       lineHeight: pixel(computed.lineHeight),
       letterSpacing: computed.letterSpacing === "normal" ? 0 : pixel(computed.letterSpacing),
       color: normalizeCssColorToHex(computed.color),
+      textAlign: computed.textAlign,
       alignItems: enumValue(computed.alignItems),
       justifyContent: enumValue(computed.justifyContent),
     };
@@ -287,7 +340,15 @@ export function bridgeSource() {
 
   function sourceInstance(element) {
     const id = element?.dataset?.vccSourceId || null;
-    if (!id) return { id: null, runtimeId: null, instanceIndex: null, instanceCount: 0, runtimeValue: "", stableKey: null };
+    if (!id) return {
+      id: null,
+      runtimeId: null,
+      instanceIndex: null,
+      instanceCount: 0,
+      runtimeValue: "",
+      runtimeTextRanges: [],
+      stableKey: null,
+    };
     const instances = sourceInstances(id);
     const instanceIndex = instances.indexOf(element);
     return {
@@ -296,6 +357,7 @@ export function bridgeSource() {
       instanceIndex: instanceIndex >= 0 ? instanceIndex : null,
       instanceCount: instances.length,
       runtimeValue: runtimeText(element),
+      runtimeTextRanges: runtimeTextRanges(element),
       runtimeProperties: runtimeProperties(element),
       stableKey: element.getAttribute("data-vcc-repeat-key") || null,
     };
@@ -314,6 +376,7 @@ export function bridgeSource() {
         return runtimeInstancePathMatches(candidatePath, desiredPath);
       });
       if (pathTarget) return [pathTarget];
+      return [];
     }
     const instanceIndex = Number.isInteger(message.instanceIndex) ? message.instanceIndex : null;
     const instanceCount = Number.isInteger(message.instanceCount) ? message.instanceCount : null;
@@ -351,6 +414,15 @@ export function bridgeSource() {
         const expectedNumber = Number(message.expectedValue);
         if (Number.isFinite(actualNumber) && Number.isFinite(expectedNumber)) {
           return Math.abs(actualNumber - expectedNumber) < 0.05;
+        }
+        if (property === "fontFamily") {
+          const actualFamily = String(actualValue).toLowerCase();
+          const expectedFamily = String(message.expectedValue).toLowerCase();
+          if (expectedFamily === "sans-serif") return actualFamily.includes("sans-serif");
+          if (expectedFamily === "monospace") return actualFamily.includes("monospace");
+          if (expectedFamily === "serif") {
+            return actualFamily.includes("serif") && !actualFamily.includes("sans-serif");
+          }
         }
         return String(actualValue).toLowerCase() === String(message.expectedValue).toLowerCase();
       });
@@ -394,6 +466,7 @@ export function bridgeSource() {
           instanceIndex: instance.instanceIndex,
           instanceCount: instance.instanceCount,
           runtimeValue: instance.runtimeValue,
+          runtimeTextRanges: instance.runtimeTextRanges,
           runtimeProperties: instance.runtimeProperties,
           stableKey: instance.stableKey,
         });
@@ -421,6 +494,7 @@ export function bridgeSource() {
           index: existing.instanceCount,
           runtimeId: instance.runtimeId,
           text: runtimeText(element),
+          runtimeTextRanges: instance.runtimeTextRanges,
           runtimeProperties: instance.runtimeProperties,
           visible,
           runtimePath: runtimeInstancePath(element),
@@ -442,6 +516,7 @@ export function bridgeSource() {
           index: 0,
           runtimeId: instance.runtimeId,
           text: runtimeText(element),
+          runtimeTextRanges: instance.runtimeTextRanges,
           runtimeProperties: instance.runtimeProperties,
           visible,
           runtimePath: runtimeInstancePath(element),
@@ -488,15 +563,22 @@ export function bridgeSource() {
   let selectionMutationReady = document.readyState === "complete";
   let pendingSelectionMutation = null;
 
-  function markSelection(id, instanceIndex = null, selectedRuntime = null) {
+  function markSelection(
+    id,
+    instanceIndex = null,
+    selectedRuntime = null,
+    selectionTarget = selectedSelectionTarget,
+  ) {
     selectedId = id;
     selectedInstanceIndex = Number.isInteger(instanceIndex) ? instanceIndex : null;
     selectedRuntimeId = selectedRuntime || null;
+    selectedSelectionTarget = selectionTarget;
     if (!selectionMutationReady) {
       pendingSelectionMutation = {
         id: selectedId,
         instanceIndex: selectedInstanceIndex,
         runtimeId: selectedRuntimeId,
+        selectionTarget,
       };
       geometry.setSelection(null);
       return;
@@ -506,17 +588,14 @@ export function bridgeSource() {
       geometry.setSelection(null);
       return;
     }
-    const instances = sourceInstances(id);
-    const runtimeTarget = selectedRuntimeId
-      ? instances.find((element) => runtimeId(element) === selectedRuntimeId)
-      : null;
-    const targets = runtimeTarget
-      ? [runtimeTarget]
-      : selectedInstanceIndex == null
-        ? []
-        : [instances[selectedInstanceIndex]].filter(Boolean);
-    targets.forEach((element) => { element.dataset.vccLiveSelected = "true"; });
-    geometry.setSelection({ id, instanceIndex: selectedInstanceIndex, runtimeId: selectedRuntimeId });
+    geometry.setSelection({
+      id,
+      instanceIndex: selectedInstanceIndex,
+      runtimeId: selectedRuntimeId,
+      targetKind: selectionTarget?.targetKind || "element",
+      directTextIndex: selectionTarget?.directTextIndex ?? null,
+      runtimeTextRange: selectionTarget?.runtimeTextRange || null,
+    });
   }
 
   function enableSelectionMutation() {
@@ -524,7 +603,7 @@ export function bridgeSource() {
       selectionMutationReady = true;
       const pending = pendingSelectionMutation;
       pendingSelectionMutation = null;
-      if (pending) markSelection(pending.id, pending.instanceIndex, pending.runtimeId);
+      if (pending) markSelection(pending.id, pending.instanceIndex, pending.runtimeId, pending.selectionTarget);
     }));
   }
 
@@ -587,11 +666,17 @@ export function bridgeSource() {
     post("vcc:hover", { path, targetId: id, ...instance });
   });
 
+  document.addEventListener("selectstart", (event) => {
+    if (interactionMode !== "edit" || event.target.closest?.("input, textarea, [contenteditable]")) return;
+    event.preventDefault();
+  }, { capture: true });
+
   document.addEventListener("pointerdown", (event) => {
     if (interactionMode === "interact" && event.button === 0 && !spacePanPressed && !framePan) {
       post("vcc:frame-activate");
     }
     if (interactionMode !== "edit" || event.button !== 0 || spacePanPressed || framePan) return;
+    clearNativeTextSelection();
     const path = sourcePath(event.target);
     if (path.length === 0) {
       post("vcc:clear-selection");
@@ -634,11 +719,14 @@ export function bridgeSource() {
     if (path.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    clearNativeTextSelection();
+    requestAnimationFrame(clearNativeTextSelection);
     const id = targetAtDepth(path);
     const element = id ? event.target.closest?.('[data-vcc-source-id="' + CSS.escape(id) + '"]') : null;
     post("vcc:double-click", {
       path,
       ...sourceInstance(element),
+      runtimeTextRange: runtimeTextRangeAtPoint(element, event.clientX, event.clientY),
       runtimePath: runtimeInstancePath(element),
     });
   });
@@ -666,7 +754,12 @@ export function bridgeSource() {
     }
     if (event.data?.type === "vcc:set-selection") {
       depth = event.data.depth || 0;
-      markSelection(event.data.elementId || null, event.data.instanceIndex, event.data.runtimeId);
+      markSelection(
+        event.data.elementId || null,
+        event.data.instanceIndex,
+        event.data.runtimeId,
+        event.data.selectionTarget || null,
+      );
       return;
     }
     if (event.data?.type === "vcc:set-interaction-mode") {
@@ -700,9 +793,24 @@ export function bridgeSource() {
     }
     if (event.data?.type === "vcc:preview-text") {
       const id = event.data.elementId || null;
-      if (!id) return;
+      const target = event.data.selectionTarget || null;
+      const range = target?.runtimeTextRange || null;
+      if (
+        !id
+        || target?.targetKind !== "text"
+        || !Number.isInteger(range?.directTextIndex)
+      ) return;
       messageTargets(event.data).forEach((element) => {
-        const textNode = [...element.childNodes].find((node) => node.nodeType === 3);
+        const runtimeRange = runtimeTextRanges(element).find((candidate) => (
+          candidate.directTextIndex === range.directTextIndex
+          && (
+            !target.sourceText
+            || candidate.text === target.sourceText
+          )
+        ));
+        const textNode = runtimeRange
+          ? element.childNodes[runtimeRange.textNodeIndex]
+          : null;
         if (textNode) textNode.nodeValue = String(event.data.value ?? "");
       });
       return;
@@ -726,7 +834,7 @@ export function bridgeSource() {
     if (event.data?.type === "vcc:preview-style") {
       const id = event.data.elementId || null;
       const property = String(event.data.property || "");
-      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "alignItems", "justifyContent"]);
+      const allowed = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius", "gap", "rowGap", "columnGap", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "textAlign", "alignItems", "justifyContent"]);
       if (!id || !allowed.has(property)) return;
       previewSettlements.delete(previewSettlementKey(event.data));
       messageTargets(event.data).forEach((element) => {

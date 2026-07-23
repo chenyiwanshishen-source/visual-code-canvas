@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { startVisualCodeCanvasBrowser } from "../browser/server.mjs";
+import { targetKindForProperty } from "../browser/public/selection-targets.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = resolve(here, "../../..");
@@ -13,8 +14,44 @@ const excludedNames = new Set([".git", ".next", "node_modules"]);
 let runtime = null;
 
 async function requestJson(path, options, expectedStatus = 200) {
+  let requestOptions = options;
+  if (options?.body && (path === "/api/style" || path === "/api/styles")) {
+    const requestBody = JSON.parse(options.body);
+    const state = await (await fetch(new URL("/api/state", runtime.url))).json();
+    const withSelectionTarget = (update) => {
+      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
+      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      if (!target) return update;
+      const text = target.text ?? "runtime-probe";
+      return {
+        ...update,
+        selectionTarget: {
+          version: 1,
+          targetId: target.targetId,
+          targetKind: target.kind,
+          elementFamily: target.family,
+          ownerElementId: target.ownerElementId,
+          presentationOwnerElementId: target.presentationOwnerElementId,
+          sourceRange: target.sourceRange,
+          directTextIndex: target.directTextIndex,
+          runtimeTextRange: {
+            runtimeTextId: `probe:${target.targetId}`,
+            directTextIndex: target.directTextIndex,
+            textNodeIndex: target.directTextIndex,
+            startOffset: 0,
+            endOffset: Math.max(1, text.length),
+            text,
+          },
+        },
+      };
+    };
+    if (Array.isArray(requestBody.updates)) requestBody.updates = requestBody.updates.map(withSelectionTarget);
+    else Object.assign(requestBody, withSelectionTarget(requestBody));
+    requestOptions = { ...options, body: JSON.stringify(requestBody) };
+  }
   const response = await fetch(new URL(path, runtime.url), {
-    ...options,
+    ...requestOptions,
     headers: { "Content-Type": "application/json" },
   });
   const payload = await response.json();
@@ -64,12 +101,16 @@ try {
     || target.textSourceKind !== "jsx-static-data"
     || target.className !== "menu-item-text"
     || !target.editableProperties?.includes("textContent")
+    || !target.editableProperties?.includes("fontFamily")
     || !target.editableProperties?.includes("fontSize")
+    || !target.editableProperties?.includes("textAlign")
     || target.writeTargets?.textContent?.sourceAdapter !== "jsx-static-data"
     || target.writeTargets?.textContent?.repeat?.strategy !== "runtime-instance-path"
     || target.writeTargets?.fontSize?.repeat?.strategy !== "runtime-instance-path"
     || target.writeTargets?.fontSize?.repeat?.stableKeyRequired !== true
     || target.writeTargets?.fontSize?.repeat?.stableKeyProperty !== "name"
+    || target.writeTargets?.fontFamily?.repeat?.stableKeyProperty !== "name"
+    || target.writeTargets?.textAlign?.repeat?.stableKeyProperty !== "name"
     || target.writeTargets?.textContent?.repeat?.repeatRootElementId !== target.textDataBinding?.repeatRootElementId
     || target.textDataBinding?.candidateCount !== 9
     || target.repeatStyleBinding?.candidates?.[0]?.stableKey !== "Dashboard"
@@ -300,7 +341,80 @@ try {
   target = refreshedAfterInstanceStyle.model.elements.find((element) => element.id === target.id);
   if (!target) throw new Error("TailAdmin instance style cleanup lost the stable target identity.");
 
-  const recentOrderName = refreshedAfterInstanceStyle.model.elements.find((element) => (
+  const dashboardRuntimePath = [{
+    elementId: target.repeatStyleBinding.repeatRootElementId,
+    instanceIndex: 0,
+    instanceCount: 9,
+    runtimeValue: "Dashboard",
+    stableKey: "Dashboard",
+  }];
+  const fontFamilyStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "fontFamily",
+      runtimeValue: "Dashboard",
+      runtimeInstancePath: dashboardRuntimePath,
+      value: "serif",
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (
+    !(await readFile(sourcePath, "utf8")).includes('new WeakMap<object, string>([[navItems[0], "font-serif"]])')
+    || fontFamilyStyle.changes[0]?.instanceOverride?.candidateIndex !== 0
+  ) {
+    throw new Error("TailAdmin selected list item font family did not preserve instance isolation.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /class="menu-item-text font-serif"[^>]*>Dashboard/.test(html)
+    && !/class="menu-item-text font-serif"[^>]*>Charts/.test(html)
+  ));
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource) {
+    throw new Error("TailAdmin font-family instance Undo did not restore the exact source.");
+  }
+
+  const afterFontFamilyUndo = await requestJson("/api/state");
+  target = afterFontFamilyUndo.model.elements.find((element) => element.id === target.id);
+  if (!target) throw new Error("TailAdmin font-family cleanup lost the stable target identity.");
+  const textAlignStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      elementId: target.id,
+      property: "textAlign",
+      runtimeValue: "Dashboard",
+      runtimeInstancePath: dashboardRuntimePath,
+      value: "center",
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (
+    !(await readFile(sourcePath, "utf8")).includes('new WeakMap<object, string>([[navItems[0], "text-center"]])')
+    || textAlignStyle.changes[0]?.instanceOverride?.candidateIndex !== 0
+  ) {
+    throw new Error("TailAdmin selected list item text alignment did not preserve instance isolation.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /class="menu-item-text text-center"[^>]*>Dashboard/.test(html)
+    && !/class="menu-item-text text-center"[^>]*>Charts/.test(html)
+  ));
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource) {
+    throw new Error("TailAdmin text-align instance Undo did not restore the exact source.");
+  }
+  const afterTextAlignUndo = await requestJson("/api/state");
+  target = afterTextAlignUndo.model.elements.find((element) => element.id === target.id);
+  if (!target) throw new Error("TailAdmin text-align cleanup lost the stable target identity.");
+
+  const recentOrderName = afterTextAlignUndo.model.elements.find((element) => (
     element.sourcePath.endsWith("/RecentOrders.tsx")
     && element.tag === "p"
     && element.textDataBinding?.propertyName === "name"
@@ -466,6 +580,8 @@ try {
       "tailadmin-chart-options-local-object-provenance",
       "tailadmin-static-array-field-writeback",
       "tailadmin-selected-instance-style-override",
+      "tailadmin-font-family-selected-instance-writeback",
+      "tailadmin-text-align-selected-instance-writeback",
       "tailadmin-sibling-instance-unchanged",
       "tailadmin-component-repeat-root-instance-style-hmr",
       "tailadmin-recent-orders-sibling-unchanged",

@@ -19,6 +19,7 @@ The Browser page is the primary validation surface. Verify:
 - shared project-owned components write ordinary style changes to the uniquely matched current JSX callsite; any required `className` forwarding and the callsite edit commit as one atomic transaction while sibling callsites remain unchanged;
 - supported static JSX and Tailwind edits retain stable locator, `mappingRevision`, source Hash, local Diff, HMR, Undo, Redo, and conflict protection;
 - running style previews affect only the selected runtime instance in Frames predicted to be affected by the chosen responsive scope; text, href, and target remain Base-only;
+- typography controls read the selected DOM instance and deterministically write supported Tailwind font family, weight, line height, letter spacing, foreground color, and text alignment utilities; custom font tokens and ambiguous arbitrary values remain read-only;
 - source ownership and component coupling stay internal; unsupported deterministic edits show a short result and never auto-route to Codex;
 - interaction mode preserves native links, buttons, forms, scrolling, History API navigation, route locking, and external-navigation protection;
 - source-service offline state disables writes, retries in the background, and reconnects to the project remembered in the canvas URL.

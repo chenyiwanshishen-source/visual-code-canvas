@@ -42,6 +42,19 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   const measurementLayers = [];
   const selectedBox = layer("box", false, true);
   const dimensionBadge = layer("badge", false, true);
+  const selectionHandles = ["top-left", "top-right", "bottom-right", "bottom-left"].map((corner) => {
+    const node = layer("handle", false, true);
+    node.dataset.vccGeometryHandle = corner;
+    Object.assign(node.style, {
+      width: "8px",
+      height: "8px",
+      border: "1.5px solid #2563eb",
+      borderRadius: "1px",
+      background: "#fff",
+      transform: "translate(-50%, -50%)",
+    });
+    return node;
+  });
   let selectedElement = null;
   let selectedIdentity = null;
   let focusedProperty = null;
@@ -51,6 +64,59 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   let frameRequest = null;
   let mutationObserver = null;
   let resizeObserver = null;
+
+  function directTextNodes(element) {
+    return [...(element?.childNodes || [])].filter((node) => (
+      node.nodeType === 3 && String(node.nodeValue || "").trim().length > 0
+    ));
+  }
+
+  function textRangeRect(element, identity) {
+    if (!element || identity?.targetKind !== "text") return null;
+    const runtimeRange = identity.runtimeTextRange || null;
+    const directTextIndex = Number.isInteger(runtimeRange?.directTextIndex)
+      ? runtimeRange.directTextIndex
+      : Number.isInteger(identity.directTextIndex) ? identity.directTextIndex : null;
+    if (directTextIndex == null) return null;
+    const textNode = directTextNodes(element)[directTextIndex] || null;
+    if (!textNode) return null;
+    const rawText = String(textNode.nodeValue || "");
+    const defaultStart = rawText.length - rawText.trimStart().length;
+    const defaultEnd = rawText.length - (rawText.length - rawText.trimEnd().length);
+    const startOffset = Math.max(0, Math.min(
+      rawText.length,
+      Number.isInteger(runtimeRange?.startOffset) ? runtimeRange.startOffset : defaultStart,
+    ));
+    const endOffset = Math.max(startOffset, Math.min(
+      rawText.length,
+      Number.isInteger(runtimeRange?.endOffset) ? runtimeRange.endOffset : defaultEnd,
+    ));
+    if (endOffset <= startOffset) return null;
+    const range = document.createRange();
+    range.setStart(textNode, startOffset);
+    range.setEnd(textNode, endOffset);
+    const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    range.detach?.();
+    if (!rects.length) return null;
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    return {
+      left,
+      top,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+    };
+  }
+
+  function selectedRect() {
+    return textRangeRect(selectedElement, selectedIdentity)
+      || selectedElement?.getBoundingClientRect?.()
+      || null;
+  }
 
   function layer(kind, measurement = false, persistent = false) {
     const node = document.createElement("div");
@@ -102,6 +168,28 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
 
   function clear(nodes) {
     while (nodes.length) nodes.pop()?.remove();
+  }
+
+  function hideSelectionLayers() {
+    selectedBox.style.display = "none";
+    dimensionBadge.style.display = "none";
+    for (const handle of selectionHandles) handle.style.display = "none";
+  }
+
+  function showSelectionHandles(rect) {
+    const points = [
+      [rect.left, rect.top],
+      [rect.right, rect.top],
+      [rect.right, rect.bottom],
+      [rect.left, rect.bottom],
+    ];
+    selectionHandles.forEach((handle, index) => {
+      Object.assign(handle.style, {
+        display: "block",
+        left: points[index][0] + "px",
+        top: points[index][1] + "px",
+      });
+    });
   }
 
   function number(value) {
@@ -247,8 +335,9 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   function showMeasurement(target) {
     clear(measurementLayers);
     if (!measurePressed || !selectedElement || !target || interactionMode() !== "edit") return;
-    const a = selectedElement.getBoundingClientRect();
+    const a = selectedRect();
     const b = target.getBoundingClientRect();
+    if (!a) return;
     const horizontal = b.left >= a.right
       ? { start: a.right, end: b.left }
       : a.left >= b.right ? { start: b.right, end: a.left } : null;
@@ -271,15 +360,17 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
     frameRequest = null;
     clear(propertyLayers);
     if (!selectedElement?.isConnected || interactionMode() !== "edit") {
-      selectedBox.style.display = "none";
-      dimensionBadge.style.display = "none";
+      hideSelectionLayers();
       clear(measurementLayers);
       return;
     }
-    const rect = selectedElement.getBoundingClientRect();
+    const rect = selectedRect();
+    if (!rect) {
+      hideSelectionLayers();
+      return;
+    }
     if (rect.width <= 0 || rect.height <= 0) {
-      selectedBox.style.display = "none";
-      dimensionBadge.style.display = "none";
+      hideSelectionLayers();
       return;
     }
     Object.assign(selectedBox.style, {
@@ -289,8 +380,10 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
       width: rect.width + "px",
       height: rect.height + "px",
       border: "1.5px solid #2563eb",
-      background: "rgba(37,99,235,.035)",
+      background: "transparent",
     });
+    selectedBox.dataset.vccGeometryTarget = selectedIdentity?.targetKind === "text" ? "text" : "element";
+    showSelectionHandles(rect);
     dimensionBadge.textContent = labelNumber(rect.width) + " × " + labelNumber(rect.height);
     Object.assign(dimensionBadge.style, {
       display: "block",
@@ -343,10 +436,21 @@ function createVccCanvasGeometry({ selector, resolveSelection, interactionMode }
   }
 
   function debugSnapshot() {
+    const rect = selectedRect();
     return {
       selected: selectedElement?.isConnected ? snapshotRect(selectedElement) : null,
+      selectionTarget: selectedIdentity?.targetKind || "element",
+      selectionRect: rect ? {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      } : null,
       selectedBox: snapshotRect(selectedBox),
       dimensionBadge: snapshotRect(dimensionBadge),
+      selectionHandles: selectionHandles.map(snapshotRect).filter(Boolean),
       focusedProperty,
       measurePressed,
       nestedMeasurePressed,
