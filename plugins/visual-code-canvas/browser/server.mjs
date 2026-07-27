@@ -1,7 +1,7 @@
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { access, readFile, rename, writeFile } from "node:fs/promises";
+import { access, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -12,18 +12,22 @@ import {
   parseSourceModel,
   publicStyleDefinitions,
   renderPreviewDocument,
-  updateComponentCallsiteStyleSources,
-  updateLiveStyleSource,
   updateStyleSource,
 } from "./lib/source-model.mjs";
+import {
+  BUILD_ID,
+  GIT_SHA,
+  PLUGIN_VERSION,
+} from "./lib/build-identity.mjs";
 
 import {
   publicLiveRuntime,
   removeLiveSourceFile,
-  startLiveProject,
+  startTechnologySelection,
   stopLiveProject,
   syncLiveSourceFile,
 } from "./lib/project-runtime.mjs";
+import { publicTechnologyAdapter } from "./lib/technology-adapters.mjs";
 import {
   buildPropertyCoverageReport,
   createBoundaryDecision,
@@ -33,10 +37,9 @@ import {
   publicPropertyProtocol,
   readOnlyReasonForErrorCode,
 } from "./lib/property-protocol.mjs";
-import { discoverNextAppPages } from "./lib/route-discovery.mjs";
 import { targetKindForProperty } from "./public/selection-targets.js";
 
-const CURRENT_LIVE_PHASE = "M3-A4.9-selected-instance-geometry";
+const CURRENT_LIVE_PHASE = "M3-A6.1-vanilla-web-runtime-complete";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = resolve(here, "public");
@@ -80,7 +83,10 @@ function boundaryError(decision, overrides = {}) {
     decision?.summary || "当前属性没有完整的确定性写回证据。",
     statusCode,
     code,
-    { boundaryDecision: decision || null },
+    {
+      boundaryDecision: decision || null,
+      ...(overrides.details || {}),
+    },
   );
 }
 
@@ -90,65 +96,91 @@ function retryBoundaryError(reasonCode, message, code = "SOURCE_CONFLICT") {
   }), { statusCode: 409, code });
 }
 
-export function verifySelectionTargetForUpdate(mappedElement, update) {
+function normalizedSelectionText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+export function selectionTargetMismatchReasons(mappedElement, update) {
   const supplied = update?.selectionTarget;
   const expectedKind = targetKindForProperty(update.property);
-  if (!supplied) {
-    const publishedTextTargets = mappedElement?.selectionTargets?.texts || [];
-    if (expectedKind === "text" && publishedTextTargets.length > 0) {
-      throw boundaryError(createBoundaryDecision({
-        reason: createReadOnlyReason(
-          "AMBIGUOUS_SOURCE",
-          `当前 ${update.property || "文字属性"} 缺少 SelectionTarget 证明，已停止写入。`,
-        ),
-      }));
-    }
-    return null;
-  }
+  if (!supplied) return ["missing-selection-target"];
   const candidates = expectedKind === "text"
     ? mappedElement?.selectionTargets?.texts || []
     : [mappedElement?.selectionTargets?.element].filter(Boolean);
   const expected = candidates.find((target) => target.targetId === supplied.targetId) || null;
-  const sameRange = expectedKind !== "text" || (
-    expected?.sourceRange?.start === supplied.sourceRange?.start
-    && expected?.sourceRange?.end === supplied.sourceRange?.end
-  );
-  const runtimeRange = supplied.runtimeTextRange;
-  const sameDirectTextIndex = expectedKind !== "text" || (
-    expected?.directTextIndex === supplied.directTextIndex
-    && runtimeRange != null
-    && runtimeRange.directTextIndex === expected.directTextIndex
-    && Number.isInteger(runtimeRange.textNodeIndex)
-    && Number.isInteger(runtimeRange.startOffset)
-    && Number.isInteger(runtimeRange.endOffset)
-    && runtimeRange.startOffset >= 0
-    && runtimeRange.endOffset > runtimeRange.startOffset
-    && typeof runtimeRange.runtimeTextId === "string"
-    && runtimeRange.runtimeTextId.length > 0
-    && (
-      expected?.text == null
-      || String(runtimeRange.text || "").replace(/\s+/g, " ").trim()
-        === String(expected.text).replace(/\s+/g, " ").trim()
-    )
-  );
+  const reasons = [];
+  if (supplied.version !== 1) reasons.push("version");
+  if (supplied.targetKind !== expectedKind) reasons.push("target-kind");
+  if (!expected) reasons.push("target-id");
+  if (supplied.ownerElementId !== mappedElement.id) reasons.push("owner-element");
+  if (expected && supplied.ownerElementId !== expected.ownerElementId) reasons.push("published-owner");
+  if (expected && supplied.presentationOwnerElementId !== expected.presentationOwnerElementId) {
+    reasons.push("presentation-owner");
+  }
+  if (expected && supplied.elementFamily !== expected.family) reasons.push("element-family");
   if (
-    supplied.version !== 1
-    || supplied.targetKind !== expectedKind
-    || !expected
-    || supplied.ownerElementId !== mappedElement.id
-    || supplied.ownerElementId !== expected.ownerElementId
-    || supplied.presentationOwnerElementId !== expected.presentationOwnerElementId
-    || supplied.elementFamily !== expected.family
-    || !sameRange
-    || !sameDirectTextIndex
+    expected
+    && (
+      (expected.sourceRange?.start ?? null) !== (supplied.sourceRange?.start ?? null)
+      || (expected.sourceRange?.end ?? null) !== (supplied.sourceRange?.end ?? null)
+    )
   ) {
+    reasons.push("source-range");
+  }
+  if (expectedKind !== "text" || !expected) return reasons;
+  if (expected.directTextIndex !== supplied.directTextIndex) reasons.push("direct-text-index");
+  if (
+    expected.text != null
+    && normalizedSelectionText(supplied.sourceText) !== normalizedSelectionText(expected.text)
+  ) {
+    reasons.push("source-text");
+  }
+  const runtimeRange = supplied.runtimeTextRange;
+  if (runtimeRange == null) return [...reasons, "runtime-range-missing"];
+  if (runtimeRange.directTextIndex !== expected.directTextIndex) {
+    reasons.push("runtime-direct-text-index");
+  }
+  if (!Number.isInteger(runtimeRange.textNodeIndex)) reasons.push("runtime-text-node-index");
+  if (
+    !Number.isInteger(runtimeRange.startOffset)
+    || !Number.isInteger(runtimeRange.endOffset)
+    || runtimeRange.startOffset < 0
+    || runtimeRange.endOffset <= runtimeRange.startOffset
+  ) {
+    reasons.push("runtime-offsets");
+  }
+  if (typeof runtimeRange.runtimeTextId !== "string" || runtimeRange.runtimeTextId.length === 0) {
+    reasons.push("runtime-text-id");
+  }
+  if (
+    expected.text != null
+    && normalizedSelectionText(runtimeRange.text) !== normalizedSelectionText(expected.text)
+  ) {
+    reasons.push("runtime-text");
+  }
+  return reasons;
+}
+
+export function verifySelectionTargetForUpdate(mappedElement, update) {
+  const mismatchReasons = selectionTargetMismatchReasons(mappedElement, update);
+  if (mismatchReasons.length > 0) {
+    const missing = mismatchReasons.includes("missing-selection-target");
     throw boundaryError(createBoundaryDecision({
       reason: createReadOnlyReason(
         "AMBIGUOUS_SOURCE",
-        `当前 ${update.property || "属性"} 与 SelectionTarget 身份或 owner 不一致，已停止写入。`,
+        missing
+          ? `当前 ${update.property || "属性"} 缺少 SelectionTarget 证明，已停止写入。`
+          : `当前 ${update.property || "属性"} 与 SelectionTarget 身份或 owner 不一致，已停止写入。`,
       ),
-    }));
+    }), {
+      details: { selectionTargetMismatchReasons: mismatchReasons },
+    });
   }
+  const expectedKind = targetKindForProperty(update.property);
+  const candidates = expectedKind === "text"
+    ? mappedElement?.selectionTargets?.texts || []
+    : [mappedElement?.selectionTargets?.element].filter(Boolean);
+  const expected = candidates.find((target) => target.targetId === update.selectionTarget.targetId) || null;
   return expected;
 }
 
@@ -274,6 +306,34 @@ async function pathExists(path) {
   } catch {
     return false;
   }
+}
+
+async function normalizeLaunchSelection(input) {
+  const value = typeof input === "string" ? { projectDir: input } : (input || {});
+  const requestedPath = resolve(value.selectedPath || value.projectDir || "");
+  let selectionKind = value.selectionKind || null;
+  if (!selectionKind) {
+    const requestedStats = await stat(requestedPath);
+    selectionKind = requestedStats.isFile() ? "source-file" : "project-directory";
+  }
+  if (!["project-directory", "source-file"].includes(selectionKind)) {
+    throw errorWithStatus(
+      `Unsupported selectionKind: ${selectionKind}`,
+      400,
+      "UNSUPPORTED_SELECTION_KIND",
+    );
+  }
+  // A standalone HTML document is mounted at "/". Keeping its exact parent as
+  // the static root preserves normal "./asset.css" URL semantics and prevents
+  // callers from silently widening the readable tree to an arbitrary ancestor.
+  const projectRoot = selectionKind === "source-file"
+    ? dirname(requestedPath)
+    : resolve(value.projectRoot || value.projectDir || requestedPath);
+  return {
+    projectRoot,
+    selectedPath: selectionKind === "source-file" ? requestedPath : projectRoot,
+    selectionKind,
+  };
 }
 
 async function writeAtomically(filePath, source) {
@@ -409,14 +469,19 @@ function transactionSummary(transaction) {
 
 async function stateFor(context, { origin = context.lastChangeOrigin } = {}) {
   if (context.mode === "live") {
-    const discoveredPages = context.projectRuntime?.framework?.id === "next"
-      ? await discoverNextAppPages(context.projectDir)
-      : [];
+    const discoveredPages = await context.projectRuntime.adapter.discoverPages(
+      context.projectRuntime.selection,
+    );
     context.pages = discoveredPages.length
       ? discoveredPages
       : [{ id: "live-root", title: "Home", route: "/", routeKind: "runtime", navigable: true }];
     const workspace = context.projectRuntime.sourceWorkspace;
     const runtime = publicLiveRuntime(context.projectRuntime);
+    const runtimeSelection = context.projectRuntime.selection;
+    const projectIdentityPath = runtimeSelection.selectionKind === "source-file"
+      ? runtimeSelection.selectedPath
+      : context.projectDir;
+    const adapterMetadata = publicTechnologyAdapter(context.projectRuntime.adapter);
     const latestUndo = context.undoStack.at(-1);
     const latestRedo = context.redoStack.at(-1);
     const referenceTransaction = latestUndo || latestRedo || null;
@@ -431,13 +496,22 @@ async function stateFor(context, { origin = context.lastChangeOrigin } = {}) {
     }
     return {
       ok: true,
-      phase: runtime.mapping.status === "ready" ? CURRENT_LIVE_PHASE : "M1-B-live-preview",
+      phase: (
+        context.projectRuntime.adapter.id === "vanilla-web"
+        || runtime.mapping.status === "ready"
+      )
+        ? CURRENT_LIVE_PHASE
+        : "M1-B-live-preview",
       surface: "browser",
+      ...adapterMetadata,
       project: {
         id: "current-project",
-        name: context.projectDir.split(/[\\/]/).at(-1) || "当前项目",
-        path: context.projectDir,
+        name: basename(projectIdentityPath) || "当前项目",
+        path: projectIdentityPath,
+        selectedPath: runtimeSelection.selectedPath,
+        selectionKind: runtimeSelection.selectionKind,
         mode: "live",
+        ...adapterMetadata,
         framework: context.projectRuntime.framework,
         runtime,
         mapping: runtime.mapping,
@@ -470,6 +544,7 @@ async function stateFor(context, { origin = context.lastChangeOrigin } = {}) {
     origin = "external";
   }
   const model = parseSourceModel(source, { relativePath: context.fixtureRelativePath });
+  const adapterMetadata = publicTechnologyAdapter(null);
   const coverage = buildPropertyCoverageReport({ mode: "fixture", elements: model.elements, fileCount: 1 });
   model.coverage = coverage;
   const latestUndo = context.undoStack.at(-1);
@@ -478,11 +553,15 @@ async function stateFor(context, { origin = context.lastChangeOrigin } = {}) {
     ok: true,
     phase: "M1-interaction",
     surface: "browser",
+    ...adapterMetadata,
     project: {
       id: "current-project",
-      name: context.projectDir.split(/[\\/]/).at(-1) || "当前项目",
+      name: basename(context.projectDir) || "当前项目",
       path: context.projectDir,
+      selectedPath: context.projectDir,
+      selectionKind: "project-directory",
       mode: "fixture",
+      ...adapterMetadata,
       framework: null,
       runtime: null,
     },
@@ -613,14 +692,98 @@ async function reconcileExternalLiveChange(context, relativePath) {
 
 function watchLiveProject(context) {
   const workspace = context.projectRuntime?.sourceWorkspace;
+  if (!workspace && context.projectRuntime?.adapter?.id === "vanilla-web") {
+    const timers = new Map();
+    const ignoredSegments = new Set([".git", "node_modules"]);
+    const schedule = (relativePath) => {
+      const normalized = normalizeRelativePath(relativePath);
+      if (
+        !normalized
+        || normalized.split("/").some((segment) => (
+          segment.startsWith(".") || ignoredSegments.has(segment)
+        ))
+      ) {
+        return;
+      }
+      clearTimeout(timers.get(normalized));
+      timers.set(normalized, setTimeout(async () => {
+        timers.delete(normalized);
+        if (context.mode !== "live" || context.projectRuntime?.adapter?.id !== "vanilla-web") {
+          return;
+        }
+        try {
+          if (extname(normalized).toLowerCase() === ".html") {
+            const nextPages = await context.projectRuntime.adapter.discoverPages(
+              context.projectRuntime.selection,
+            );
+            if (JSON.stringify(nextPages) !== JSON.stringify(context.pages)) {
+              context.pages = nextPages;
+              context.revision += 1;
+              broadcast(context, {
+                type: "pages-changed",
+                origin: "external",
+                revision: context.revision,
+              });
+            }
+          }
+          context.revision += 1;
+          context.lastChangeOrigin = "external";
+          broadcast(context, {
+            type: "runtime-reload-required",
+            origin: "external",
+            sourcePath: normalized,
+            revision: context.revision,
+            mappingInvalidated: false,
+          });
+        } catch (error) {
+          broadcast(context, {
+            type: "source-error",
+            sourcePath: normalized,
+            mappingInvalidated: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }, 80));
+    };
+    let watcher;
+    try {
+      watcher = watch(
+        context.projectRuntime.selection.projectRoot,
+        { persistent: false, recursive: true },
+        (_eventType, fileName) => {
+          if (fileName) schedule(String(fileName));
+        },
+      );
+    } catch {
+      watcher = watch(
+        context.projectRuntime.selection.projectRoot,
+        { persistent: false },
+        (_eventType, fileName) => {
+          if (fileName) schedule(String(fileName));
+        },
+      );
+    }
+    watcher.on("error", (error) => broadcast(context, {
+      type: "source-error",
+      mappingInvalidated: false,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    return {
+      close() {
+        for (const timer of timers.values()) clearTimeout(timer);
+        timers.clear();
+        watcher.close();
+      },
+    };
+  }
   if (!workspace) return null;
   const watchers = [];
   const timers = new Map();
   const ignoredSegments = new Set([".git", ".next", ".vite", "dist", "node_modules"]);
-  const nextPagePattern = /^(?:src\/)?app(?:\/.*)?\/page\.(?:js|jsx|ts|tsx)$/;
   const refreshPages = async () => {
-    if (context.mode !== "live" || context.projectRuntime?.framework?.id !== "next") return;
-    const pages = await discoverNextAppPages(context.projectDir);
+    const adapter = context.projectRuntime?.adapter;
+    if (context.mode !== "live" || !adapter) return;
+    const pages = await adapter.discoverPages(context.projectRuntime.selection);
     const nextPages = pages.length
       ? pages
       : [{ id: "live-root", title: "Home", route: "/", routeKind: "runtime", navigable: true }];
@@ -632,7 +795,10 @@ function watchLiveProject(context) {
   const schedule = (relativePath) => {
     const normalized = normalizeRelativePath(relativePath);
     if (normalized.split("/").some((segment) => ignoredSegments.has(segment))) return;
-    if (nextPagePattern.test(normalized) && !LIVE_SOURCE_EXTENSIONS.has(extname(normalized))) {
+    if (
+      context.projectRuntime?.adapter?.pageFileAffectsDiscovery(normalized)
+      && !LIVE_SOURCE_EXTENSIONS.has(extname(normalized))
+    ) {
       const timerKey = `pages:${normalized}`;
       clearTimeout(timers.get(timerKey));
       timers.set(timerKey, setTimeout(() => {
@@ -730,12 +896,14 @@ async function switchFixtureProject(context, projectDir) {
   return state;
 }
 
-async function switchLiveProject(context, projectDir) {
-  const resolvedProjectDir = resolve(projectDir);
+async function switchLiveProject(context, selection) {
+  const resolvedProjectDir = selection.projectRoot;
   if (
     context.mode === "live"
     && context.projectDir === resolvedProjectDir
     && context.projectRuntime?.status === "ready"
+    && context.projectRuntime?.selection?.selectedPath === selection.selectedPath
+    && context.projectRuntime?.selection?.selectionKind === selection.selectionKind
   ) {
     const state = await stateFor(context);
     broadcast(context, {
@@ -748,16 +916,16 @@ async function switchLiveProject(context, projectDir) {
     });
     return state;
   }
-  const nextRuntime = await startLiveProject(resolvedProjectDir);
+  const nextRuntime = await startTechnologySelection(selection);
   context.fileWatcher?.close();
   context.fileWatcher = null;
   await stopLiveProject(context.projectRuntime);
   context.mode = "live";
   context.projectRuntime = nextRuntime;
-  context.projectDir = resolvedProjectDir;
+  context.projectDir = nextRuntime.projectDir;
   context.fixturePath = null;
   context.fixtureRelativePath = null;
-  context.pages = nextRuntime.framework.id === "next" ? await discoverNextAppPages(resolvedProjectDir) : [];
+  context.pages = await nextRuntime.adapter.discoverPages(nextRuntime.selection);
   if (!context.pages.length) context.pages = [{ id: "live-root", title: "Home", route: "/", routeKind: "runtime", navigable: true }];
   context.undoStack.length = 0;
   context.redoStack.length = 0;
@@ -776,17 +944,20 @@ async function switchLiveProject(context, projectDir) {
   return state;
 }
 
-async function switchProject(context, projectDir) {
-  const resolvedProjectDir = resolve(projectDir);
+async function switchProject(context, input) {
+  const selection = await normalizeLaunchSelection(input);
+  const resolvedProjectDir = selection.projectRoot;
   broadcast(context, {
     type: "project-changing",
     projectDir: resolvedProjectDir,
   });
   try {
     const hasPackageJson = await pathExists(resolve(resolvedProjectDir, "package.json"));
-    return hasPackageJson
-      ? await switchLiveProject(context, resolvedProjectDir)
-      : await switchFixtureProject(context, resolvedProjectDir);
+    const hasFixture = selection.selectionKind === "project-directory"
+      && await pathExists(resolve(resolvedProjectDir, FIXTURE_RELATIVE_PATH));
+    return !hasPackageJson && hasFixture
+      ? await switchFixtureProject(context, resolvedProjectDir)
+      : await switchLiveProject(context, selection);
   } catch (error) {
     broadcast(context, {
       type: "project-change-error",
@@ -815,6 +986,38 @@ async function pickProjectDirectory() {
   }
   throw errorWithStatus(
     "当前系统尚未接入原生文件夹选择器，请粘贴项目绝对路径。",
+    501,
+    "PICKER_UNAVAILABLE",
+  );
+}
+
+async function pickHtmlFile() {
+  if (process.platform === "darwin") {
+    try {
+      const { stdout } = await execFileAsync("osascript", [
+        "-e",
+        'POSIX path of (choose file with prompt "选择要预览的 HTML 文件" of type {"public.html"})',
+      ]);
+      const selectedPath = stdout.trim();
+      if (!selectedPath || extname(selectedPath).toLowerCase() !== ".html") {
+        throw errorWithStatus(
+          "选择结果不是 .html 文件，已停止挂载。",
+          400,
+          "PICKER_INVALID_HTML",
+        );
+      }
+      return selectedPath;
+    } catch (error) {
+      if (error?.code === "PICKER_INVALID_HTML") throw error;
+      throw errorWithStatus(
+        error?.code === 1 ? "已取消选择 HTML 文件。" : "无法打开 macOS HTML 文件选择器。",
+        400,
+        error?.code === 1 ? "PICKER_CANCELLED" : "PICKER_UNAVAILABLE",
+      );
+    }
+  }
+  throw errorWithStatus(
+    "当前系统尚未接入原生 HTML 文件选择器，请传入文件绝对路径。",
     501,
     "PICKER_UNAVAILABLE",
   );
@@ -955,6 +1158,7 @@ function projectFilePath(context, sourcePath) {
 }
 
 async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
+  const adapter = context.projectRuntime.adapter;
   const workspace = context.projectRuntime.sourceWorkspace;
   const targets = mappedUpdates.map(({ update, mappedElement, boundaryDecision }) => ({
     update,
@@ -998,9 +1202,17 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
     );
   }
 
+  const patchPlan = adapter.createSourcePatchPlan({
+    kind: "component-callsite",
+    projectRoot: context.projectDir,
+    selectedPath: callsiteSourcePath,
+    selectionKind: "source-file",
+    sourcePaths: [definitionSourcePath, callsiteSourcePath],
+    updates: targets.map(({ update }) => update),
+  });
   let componentChange;
   try {
-    componentChange = updateComponentCallsiteStyleSources({
+    componentChange = adapter.patchComponentCallsiteSources({
       definitionSource: definitionBeforeSource,
       callsiteSource: callsiteBeforeSource,
       componentName: metadata.componentName,
@@ -1010,7 +1222,7 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
       callsiteSourcePath,
       callsiteSourceId: usage.sourceId,
       elementId: mappedElement.id,
-      updates: targets.map(({ update }) => ({
+      updates: patchPlan.updates.map((update) => ({
         property: update.property,
         value: update.value,
         breakpoint: update.breakpoint || "base",
@@ -1097,6 +1309,7 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
 
 async function applyLiveChanges(context, body) {
   const workspace = context.projectRuntime?.sourceWorkspace;
+  const adapter = context.projectRuntime?.adapter;
   if (!workspace) {
     throw errorWithStatus(
       context.projectRuntime?.mappingError?.message
@@ -1162,11 +1375,20 @@ async function applyLiveChanges(context, body) {
     );
   }
 
+  const patchPlan = adapter.createSourcePatchPlan({
+    kind: "single-source",
+    projectRoot: context.projectDir,
+    selectedPath: sourcePath,
+    selectionKind: "source-file",
+    sourcePaths: [sourcePath],
+    updates: mappedUpdates.map(({ update }) => update),
+  });
   let afterSource = beforeSource;
   const changes = [];
-  for (const { update, mappedElement, boundaryDecision } of mappedUpdates) {
+  for (const [index, { mappedElement, boundaryDecision }] of mappedUpdates.entries()) {
+    const update = patchPlan.updates[index];
     try {
-      const change = updateLiveStyleSource(afterSource, {
+      const change = adapter.patchSource(afterSource, {
         ...update,
         relativePath: mappedElement.sourcePath,
       });
@@ -1343,13 +1565,18 @@ function createRequestHandler(context) {
     try {
       const url = new URL(request.url || "/", "http://127.0.0.1");
       if (request.method === "GET" && url.pathname === "/api/health") {
+        const adapterMetadata = publicTechnologyAdapter(context.projectRuntime?.adapter);
         sendJson(response, 200, {
           ok: true,
           phase: CURRENT_LIVE_PHASE,
           surface: "browser",
+          buildId: BUILD_ID,
+          pluginVersion: PLUGIN_VERSION,
+          gitSha: GIT_SHA,
           projectDir: context.projectDir,
           fixturePath: context.fixturePath,
           projectMode: context.mode,
+          ...adapterMetadata,
           runtime: publicLiveRuntime(context.projectRuntime),
         });
         return;
@@ -1405,13 +1632,24 @@ function createRequestHandler(context) {
         if (typeof body.projectDir !== "string" || !body.projectDir.trim()) {
           throw errorWithStatus("projectDir is required.");
         }
-        sendJson(response, 200, await switchProject(context, body.projectDir.trim()));
+        sendJson(response, 200, await switchProject(context, {
+          projectDir: body.projectDir.trim(),
+          projectRoot: typeof body.projectRoot === "string" ? body.projectRoot.trim() : undefined,
+          selectedPath: typeof body.selectedPath === "string" ? body.selectedPath.trim() : undefined,
+          selectionKind: typeof body.selectionKind === "string" ? body.selectionKind : undefined,
+        }));
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/project/pick") {
         const projectDir = await pickProjectDirectory();
         sendJson(response, 200, await switchProject(context, projectDir));
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/project/pick-html") {
+        const selectedPath = await pickHtmlFile();
+        sendJson(response, 200, await switchProject(context, selectedPath));
         return;
       }
 
@@ -1446,6 +1684,10 @@ function createRequestHandler(context) {
         await sendStatic(response, "selection-targets.js");
         return;
       }
+      if (request.method === "GET" && url.pathname === "/text-style-utilities.js") {
+        await sendStatic(response, "text-style-utilities.js");
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/styles.css") {
         await sendStatic(response, "styles.css");
         return;
@@ -1469,24 +1711,41 @@ function createRequestHandler(context) {
         code: error?.code || "INVALID_REQUEST",
         readOnlyReason,
         boundaryDecision: error?.boundaryDecision || null,
+        selectionTargetMismatchReasons: error?.selectionTargetMismatchReasons || [],
       });
     }
   };
 }
 
-export async function startVisualCodeCanvasBrowser({ projectDir, host = "127.0.0.1", port = 0 }) {
-  const resolvedProjectDir = resolve(projectDir);
+export async function startVisualCodeCanvasBrowser({
+  projectDir,
+  projectRoot,
+  selectedPath,
+  selectionKind,
+  host = "127.0.0.1",
+  port = 0,
+}) {
+  const selection = await normalizeLaunchSelection({
+    projectDir,
+    projectRoot,
+    selectedPath,
+    selectionKind,
+  });
+  const resolvedProjectDir = selection.projectRoot;
   const hasPackageJson = await pathExists(resolve(resolvedProjectDir, "package.json"));
+  const hasFixture = selection.selectionKind === "project-directory"
+    && await pathExists(resolve(resolvedProjectDir, FIXTURE_RELATIVE_PATH));
   let mode = "fixture";
   let fixturePath = null;
   let fixtureRelativePath = null;
   let projectRuntime = null;
   let initialHash = null;
   let pages = [];
-  if (hasPackageJson) {
+  if (hasPackageJson || !hasFixture) {
     mode = "live";
-    projectRuntime = await startLiveProject(resolvedProjectDir);
-    pages = [{ id: "live-root", title: "Home", route: "/" }];
+    projectRuntime = await startTechnologySelection(selection);
+    pages = await projectRuntime.adapter.discoverPages(projectRuntime.selection);
+    if (!pages.length) pages = [{ id: "live-root", title: "Home", route: "/" }];
   } else {
     fixturePath = resolve(resolvedProjectDir, FIXTURE_RELATIVE_PATH);
     await access(fixturePath);
@@ -1497,7 +1756,7 @@ export async function startVisualCodeCanvasBrowser({ projectDir, host = "127.0.0
   }
   const context = {
     mode,
-    projectDir: resolvedProjectDir,
+    projectDir: projectRuntime?.projectDir || resolvedProjectDir,
     fixturePath,
     fixtureRelativePath,
     projectRuntime,
@@ -1538,6 +1797,9 @@ export async function startVisualCodeCanvasBrowser({ projectDir, host = "127.0.0
     url,
     host,
     port: resolvedPort,
+    buildId: BUILD_ID,
+    pluginVersion: PLUGIN_VERSION,
+    gitSha: GIT_SHA,
     get projectDir() {
       return context.projectDir;
     },
@@ -1550,7 +1812,13 @@ export async function startVisualCodeCanvasBrowser({ projectDir, host = "127.0.0
     get projectMode() {
       return context.mode;
     },
-    switchProject: async (nextProjectDir) => switchProject(context, nextProjectDir),
+    get selectedPath() {
+      return context.projectRuntime?.selection?.selectedPath || context.projectDir;
+    },
+    get selectionKind() {
+      return context.projectRuntime?.selection?.selectionKind || "project-directory";
+    },
+    switchProject: async (nextSelection) => switchProject(context, nextSelection),
     close: async () => {
       context.fileWatcher?.close();
       await stopLiveProject(context.projectRuntime);
@@ -1575,6 +1843,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ok: true,
     phase: CURRENT_LIVE_PHASE,
     surface: "browser",
+    buildId: runtime.buildId,
+    pluginVersion: runtime.pluginVersion,
+    gitSha: runtime.gitSha,
     url: runtime.url,
     projectDir: runtime.projectDir,
     fixturePath: runtime.fixturePath,

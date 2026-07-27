@@ -5,12 +5,13 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  createInstrumentedWorkspace,
-  destroyInstrumentedWorkspace,
-  publicLiveMapping,
-  removeInstrumentedFile,
-  syncInstrumentedFile,
-} from "./live-instrumentation.mjs";
+  publicTechnologyAdapter,
+  technologyAdapterRegistry,
+} from "./technology-adapters.mjs";
+import {
+  canonicalizeTechnologySelection,
+  discoverVanillaHtmlFiles,
+} from "./vanilla-runtime.mjs";
 
 const HOST = "127.0.0.1";
 const READY_TIMEOUT_MS = 45_000;
@@ -32,38 +33,6 @@ async function pathExists(path) {
   }
 }
 
-function allDependencies(packageJson) {
-  return {
-    ...(packageJson.dependencies || {}),
-    ...(packageJson.devDependencies || {}),
-  };
-}
-
-function detectFramework(packageJson) {
-  const dependencies = allDependencies(packageJson);
-  if (dependencies.next) {
-    return { id: "next", label: "Next.js", version: String(dependencies.next) };
-  }
-  if (dependencies.vite) {
-    return { id: "vite", label: "Vite", version: String(dependencies.vite) };
-  }
-  throw runtimeError(
-    "当前只支持 Next.js 或 Vite 项目。没有在 package.json 中发现 next 或 vite。",
-    "UNSUPPORTED_FRAMEWORK",
-  );
-}
-
-function frameworkMajorVersion(framework) {
-  const match = String(framework?.version || "").match(/\d+/);
-  return match ? Number(match[0]) : null;
-}
-
-function needsExplicitNextWebpack(framework, instrumented) {
-  if (!instrumented || framework.id !== "next") return false;
-  const major = frameworkMajorVersion(framework);
-  return major != null && major >= 16;
-}
-
 async function detectPackageManager(projectDir) {
   for (const [fileName, id, command] of [
     ["pnpm-lock.yaml", "pnpm", "pnpm"],
@@ -77,16 +46,26 @@ async function detectPackageManager(projectDir) {
   return { id: "npm", command: "npm" };
 }
 
-export function buildDevCommand(packageManager, framework, port, { instrumented = false } = {}) {
-  const scriptArgs = framework.id === "next"
-    ? [
-        "--hostname",
-        HOST,
-        "--port",
-        String(port),
-        ...(needsExplicitNextWebpack(framework, instrumented) ? ["--webpack"] : []),
-      ]
-    : ["--host", HOST, "--port", String(port), "--strictPort"];
+export function buildDevCommand(
+  packageManager,
+  framework,
+  port,
+  { instrumented = false, adapter = null } = {},
+) {
+  const resolvedAdapter = adapter
+    || technologyAdapterRegistry.get(framework?.adapterId);
+  if (!resolvedAdapter) {
+    throw runtimeError(
+      `没有为 ${framework?.label || framework?.id || "当前技术栈"} 注册启动 Adapter。`,
+      "TECHNOLOGY_ADAPTER_NOT_FOUND",
+    );
+  }
+  const scriptArgs = resolvedAdapter.devServerArgs({
+    host: HOST,
+    port,
+    instrumented,
+    framework,
+  });
   if (packageManager.id === "npm") {
     return { command: packageManager.command, args: ["run", "dev", "--", ...scriptArgs] };
   }
@@ -163,40 +142,126 @@ function signalRuntime(runtime, signal) {
   }
 }
 
-export async function inspectLiveProject(projectDir) {
-  const resolvedProjectDir = resolve(projectDir);
+export async function inspectTechnologySelection({
+  projectRoot,
+  selectedPath = projectRoot,
+  selectionKind = "project-directory",
+} = {}) {
+  const selection = await canonicalizeTechnologySelection({
+    projectRoot,
+    selectedPath,
+    selectionKind,
+  });
+  const resolvedProjectDir = selection.projectRoot;
   const packagePath = resolve(resolvedProjectDir, "package.json");
-  let packageJson;
+  let packageJson = null;
   try {
     packageJson = JSON.parse(await readFile(packagePath, "utf8"));
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw runtimeError("package.json 不是有效的 JSON。", "INVALID_PACKAGE_JSON");
     }
-    throw runtimeError("所选目录中没有可读取的 package.json。", "PACKAGE_JSON_NOT_FOUND");
+    if (error?.code !== "ENOENT") {
+      throw runtimeError("package.json 不可读取。", "PACKAGE_JSON_NOT_READABLE");
+    }
   }
-  if (!packageJson.scripts?.dev) {
+  const evidence = packageJson
+    ? {}
+    : {
+        htmlFiles: selection.selectionKind === "project-directory"
+          ? await discoverVanillaHtmlFiles(selection.projectRoot)
+          : [],
+      };
+  const technology = technologyAdapterRegistry.classify({
+    packageJson,
+    ...selection,
+    evidence,
+  });
+  if (technology.status !== "supported") {
+    if (!packageJson && technology.technologyKind === "unknown-directory") {
+      throw runtimeError(
+        "所选目录中既没有 package.json，也没有可预览的 HTML 页面。",
+        "PACKAGE_JSON_NOT_FOUND",
+      );
+    }
+    const viteNonReact = technology.technologyKind === "vite-non-react";
+    throw runtimeError(
+      viteNonReact
+        ? "检测到 Vite 项目，但缺少专属 React Vite 插件证据，或同时存在其他框架标记；不会回退为 Vanilla 或按 React 启动。"
+        : "当前选择没有命中已注册的 Next.js React、Vite React 或 Vanilla Web Adapter。",
+      viteNonReact ? "UNSUPPORTED_VITE_NON_REACT" : "UNSUPPORTED_TECHNOLOGY",
+      { technologyKind: technology.technologyKind },
+    );
+  }
+  if (
+    technology.adapter.runtimeKind === "framework-dev-server"
+    && !packageJson?.scripts?.dev
+  ) {
     throw runtimeError("package.json 中没有 dev 脚本，无法启动真实预览。", "DEV_SCRIPT_NOT_FOUND");
   }
-  const framework = detectFramework(packageJson);
-  const packageManager = await detectPackageManager(resolvedProjectDir);
+  const packageManager = technology.adapter.runtimeKind === "framework-dev-server"
+    ? await detectPackageManager(resolvedProjectDir)
+    : { id: "none", command: null };
   return {
     projectDir: resolvedProjectDir,
     packagePath,
     packageJson,
-    framework,
+    framework: technology.framework,
+    adapter: technology.adapter,
+    technologyKind: technology.technologyKind,
+    selection,
     packageManager,
   };
 }
 
-export async function startLiveProject(projectDir) {
-  const inspection = await inspectLiveProject(projectDir);
+export async function inspectLiveProject(projectDir) {
+  return inspectTechnologySelection({
+    projectRoot: projectDir,
+    selectedPath: projectDir,
+    selectionKind: "project-directory",
+  });
+}
+
+export async function startTechnologySelection(selection) {
+  const inspection = await inspectTechnologySelection(selection);
+  if (inspection.adapter.runtimeKind === "isolated-static-server") {
+    const started = await inspection.adapter.startRuntime({
+      selection: inspection.selection,
+      framework: inspection.framework,
+    });
+    return {
+      child: null,
+      logs: [],
+      spawnError: null,
+      server: started.server,
+      projectDir: inspection.projectDir,
+      runDir: inspection.projectDir,
+      sourceWorkspace: null,
+      mappingError: {
+        code: "VANILLA_MAPPING_UNAVAILABLE",
+        message: "Vanilla Web 当前为 preview-only；DOM → 源码映射与写回不可用。",
+      },
+      adapter: inspection.adapter,
+      selection: started.selection,
+      framework: inspection.framework,
+      packageManager: inspection.packageManager,
+      command: { command: "internal:vanilla-static", args: [] },
+      host: started.host,
+      port: started.port,
+      baseUrl: started.baseUrl,
+      status: "ready",
+      exitPromise: Promise.resolve(),
+    };
+  }
   const port = await availablePort();
   const logs = [];
   let sourceWorkspace = null;
   let mappingError = null;
   try {
-    sourceWorkspace = await createInstrumentedWorkspace(inspection.projectDir, inspection.framework);
+    sourceWorkspace = await inspection.adapter.createSourceWorkspace(
+      inspection.projectDir,
+      inspection.framework,
+    );
   } catch (error) {
     mappingError = {
       code: error?.code || "LIVE_MAPPING_SETUP_FAILED",
@@ -209,6 +274,7 @@ export async function startLiveProject(projectDir) {
   // Next 14/15 already default to Webpack and do not accept the Next 16 flag.
   const command = buildDevCommand(inspection.packageManager, inspection.framework, port, {
     instrumented: Boolean(sourceWorkspace),
+    adapter: inspection.adapter,
   });
   const child = spawn(command.command, command.args, {
     cwd: sourceWorkspace?.runDir || inspection.projectDir,
@@ -229,6 +295,8 @@ export async function startLiveProject(projectDir) {
     runDir: sourceWorkspace?.runDir || inspection.projectDir,
     sourceWorkspace,
     mappingError,
+    adapter: inspection.adapter,
+    selection: inspection.selection,
     framework: inspection.framework,
     packageManager: inspection.packageManager,
     command,
@@ -253,8 +321,21 @@ export async function startLiveProject(projectDir) {
   }
 }
 
+export async function startLiveProject(projectDir) {
+  return startTechnologySelection({
+    projectRoot: projectDir,
+    selectedPath: projectDir,
+    selectionKind: "project-directory",
+  });
+}
+
 export async function stopLiveProject(runtime) {
   if (!runtime) return;
+  if (runtime.adapter?.runtimeKind === "isolated-static-server") {
+    await runtime.adapter.stopRuntime(runtime);
+    runtime.status = "stopped";
+    return;
+  }
   if (runtime.child && runtime.child.exitCode == null) {
     signalRuntime(runtime, "SIGTERM");
     await Promise.race([runtime.exitPromise, delay(2_000)]);
@@ -263,7 +344,7 @@ export async function stopLiveProject(runtime) {
       await Promise.race([runtime.exitPromise, delay(1_000)]);
     }
   }
-  await destroyInstrumentedWorkspace(runtime.sourceWorkspace);
+  await runtime.adapter?.destroySourceWorkspace(runtime.sourceWorkspace);
   runtime.sourceWorkspace = null;
   runtime.status = "stopped";
 }
@@ -275,7 +356,7 @@ export async function syncLiveSourceFile(runtime, relativePath) {
       "LIVE_MAPPING_UNAVAILABLE",
     );
   }
-  return syncInstrumentedFile(runtime.sourceWorkspace, relativePath);
+  return runtime.adapter.syncSourceWorkspaceFile(runtime.sourceWorkspace, relativePath);
 }
 
 export async function removeLiveSourceFile(runtime, relativePath) {
@@ -285,13 +366,15 @@ export async function removeLiveSourceFile(runtime, relativePath) {
       "LIVE_MAPPING_UNAVAILABLE",
     );
   }
-  return removeInstrumentedFile(runtime.sourceWorkspace, relativePath);
+  return runtime.adapter.removeSourceWorkspaceFile(runtime.sourceWorkspace, relativePath);
 }
 
 export function publicLiveRuntime(runtime) {
   if (!runtime) return null;
   return {
     status: runtime.status,
+    ...publicTechnologyAdapter(runtime.adapter),
+    selection: runtime.selection,
     framework: runtime.framework,
     packageManager: runtime.packageManager.id,
     command: [runtime.command.command, ...runtime.command.args].join(" "),
@@ -299,7 +382,7 @@ export function publicLiveRuntime(runtime) {
     port: runtime.port,
     baseUrl: runtime.baseUrl,
     mapping: runtime.sourceWorkspace
-      ? publicLiveMapping(runtime.sourceWorkspace)
+      ? runtime.adapter.publicSourceMapping(runtime.sourceWorkspace)
       : {
           status: "unavailable",
           strategy: "none",

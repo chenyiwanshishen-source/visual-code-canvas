@@ -20,9 +20,12 @@ async function requestJson(path, options, expectedStatus = 200) {
     const requestBody = JSON.parse(options.body);
     const state = await (await fetch(new URL("/api/state", runtime.url))).json();
     const withSelectionTarget = (update) => {
-      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      if (update.selectionTarget) return update;
       const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
-      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      const targetKind = targetKindForProperty(update.property);
+      const target = targetKind === "text"
+        ? element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null
+        : element?.selectionTargets?.element || null;
       if (!target) return update;
       const text = target.text ?? "runtime-probe";
       return {
@@ -35,15 +38,18 @@ async function requestJson(path, options, expectedStatus = 200) {
           ownerElementId: target.ownerElementId,
           presentationOwnerElementId: target.presentationOwnerElementId,
           sourceRange: target.sourceRange,
-          directTextIndex: target.directTextIndex,
-          runtimeTextRange: {
-            runtimeTextId: `probe:${target.targetId}`,
+          ...(targetKind === "text" ? {
             directTextIndex: target.directTextIndex,
-            textNodeIndex: target.directTextIndex,
-            startOffset: 0,
-            endOffset: Math.max(1, text.length),
-            text,
-          },
+            sourceText: target.text ?? null,
+            runtimeTextRange: {
+              runtimeTextId: `probe:${target.targetId}`,
+              directTextIndex: target.directTextIndex,
+              textNodeIndex: target.directTextIndex,
+              startOffset: 0,
+              endOffset: Math.max(1, text.length),
+              text,
+            },
+          } : {}),
         },
       };
     };
@@ -96,7 +102,7 @@ try {
   runtime = await startVisualCodeCanvasBrowser({ projectDir: tempRoot, port: 0 });
   const initial = await requestJson("/api/state");
   if (
-    initial.phase !== "M3-A4.9-selected-instance-geometry"
+    initial.phase !== "M3-A6.1-vanilla-web-runtime-complete"
     || initial.project.framework.id !== "next"
     || initial.project.framework.version !== "14.2.3"
     || initial.project.mapping.status !== "ready"
@@ -203,7 +209,7 @@ try {
     && element.className.length > 0
     && element.selectionTargets?.texts?.length === 1
     && typographyHtml.includes(element.className)
-    && ["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign"].every((property) => (
+    && ["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign", "textDecoration", "textTransform", "whiteSpace"].every((property) => (
       element.editableProperties?.includes(property)
       && element.writeTargets?.[property]?.sourceAdapter === "tailwind-static-class"
     ))
@@ -226,13 +232,25 @@ try {
         { elementId: typographyTarget.id, property: "letterSpacing", value: -0.4, breakpoint: "base", codeScope: "instance" },
         { elementId: typographyTarget.id, property: "fontFamily", value: "serif", breakpoint: "base", codeScope: "instance" },
         { elementId: typographyTarget.id, property: "textAlign", value: "right", breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "textDecoration", value: "line-through", breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "textTransform", value: "capitalize", breakpoint: "base", codeScope: "instance" },
+        { elementId: typographyTarget.id, property: "whiteSpace", value: "pre-wrap", breakpoint: "base", codeScope: "instance" },
       ],
     }),
   });
   const typographySource = await readFile(typographySourcePath, "utf8");
-  const typographyTokens = ["font-bold", "leading-[27.5px]", "-tracking-[0.4px]", "font-serif", "text-right"];
+  const typographyTokens = [
+    "font-bold",
+    "leading-[27.5px]",
+    "-tracking-[0.4px]",
+    "font-serif",
+    "text-right",
+    "line-through",
+    "capitalize",
+    "whitespace-pre-wrap",
+  ];
   if (
-    typography.changes.length !== 5
+    typography.changes.length !== 8
     || !typographyTokens.every((token) => typographySource.includes(token))
     || typography.model.elements.find((element) => element.id === typographyTarget.id)?.locatorFingerprint !== typographyTarget.locatorFingerprint
   ) {
@@ -246,6 +264,21 @@ try {
     throw new Error("Nextly typography Undo did not restore the exact original source.");
   }
   await waitForHtml(typographyState.project.runtime.baseUrl, (html) => !html.includes("leading-[27.5px]"));
+  const typographyRedone = await requestJson("/api/redo", { method: "POST", body: "{}" });
+  const typographyRedoneSource = await readFile(typographySourcePath, "utf8");
+  if (
+    !typographyRedone.canUndo
+    || !typographyTokens.every((token) => typographyRedoneSource.includes(token))
+  ) {
+    throw new Error("Nextly typography Redo did not replay the exact eight-property transaction.");
+  }
+  await waitForHtml(typographyState.project.runtime.baseUrl, (html) => (
+    typographyTokens.every((token) => html.includes(token))
+  ));
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(typographySourcePath, "utf8") !== originalTypographySource) {
+    throw new Error("Nextly typography final Undo did not restore the regression copy.");
+  }
 
   const rangeState = await requestJson("/api/state");
   const rangeHtml = await waitForHtml(rangeState.project.runtime.baseUrl, () => true);
@@ -298,7 +331,7 @@ try {
 
   process.stdout.write(`${JSON.stringify({
     ok: true,
-    phase: "M3-A4.9-selected-instance-geometry",
+    phase: "M3-A6.1-vanilla-web-runtime-complete",
     project: "nextly-template",
     framework: initial.project.framework,
     target: {
@@ -317,6 +350,8 @@ try {
       "nextly-typography-computed-property-target",
       "nextly-font-weight-line-height-letter-spacing-commit-diff-hmr",
       "nextly-font-family-text-align-commit-diff-hmr",
+      "nextly-text-enum-atomic-commit-diff-hmr",
+      "nextly-text-enum-undo-redo",
       "nextly-typography-stable-locator-undo",
       "nextly-current-viewport-xl-2xl-atomic-writeback",
       "nextly-current-viewport-range-undo",

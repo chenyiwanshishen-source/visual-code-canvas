@@ -35,13 +35,16 @@
           <span id="projectRuntimeStatus" class="project-runtime-status">Fixture 验证模式</span>
         </div>
         <div id="pageList" class="page-list"></div>
-        <label class="field-label" for="projectPathInput">导入本地项目路径</label>
-        <div class="compact-input-row">
-          <input id="projectPathInput" type="text" placeholder="粘贴项目绝对路径" />
+        <label class="field-label" for="projectPathInput">导入本地文件或项目目录</label>
+        <div class="compact-input-row project-path-input-row">
+          <input id="projectPathInput" type="text" placeholder="粘贴 HTML 文件或项目目录的绝对路径" />
           <button id="importProjectButton" class="primary-small" type="button">导入</button>
-          <button id="pickProjectButton" type="button">选择文件夹</button>
         </div>
-        <p class="popover-hint">Next.js/Vite 项目会自动运行 dev 脚本并挂载真实页面；受控 Fixture 继续用于源码写回验证。首次启动可能需要等待项目编译。</p>
+        <div class="project-picker-actions" role="group" aria-label="选择本地项目来源">
+          <button id="pickProjectButton" type="button">选择项目文件夹</button>
+          <button id="pickHtmlButton" class="html-picker-button" type="button">选择 HTML 文件</button>
+        </div>
+        <p class="popover-hint">支持粘贴文件或目录路径。Next.js/Vite 项目会运行 dev 脚本；单个 HTML 或无 package.json 的静态目录以 Vanilla Web 只读方式预览。</p>
       </section>
     </div>
 
@@ -147,6 +150,19 @@
               <span>单击选择外层盒子，双击逐层下钻，Esc 返回父级。</span>
             </div>
           </div>
+        </section>
+
+        <section
+          id="readOnlySourceSection"
+          class="readonly-source-section"
+          data-testid="selection-readonly-sources"
+          hidden
+        >
+          <div class="section-title-row">
+            <h2 id="readOnlySourceTitle">只读来源</h2>
+            <span class="readonly-badge">不会写入代码</span>
+          </div>
+          <div id="readOnlySourceList" class="readonly-source-list" aria-live="polite"></div>
         </section>
 
         <section class="change-section">

@@ -1,20 +1,26 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.1.0+codex.20260722231525",
-  "description": "Edit the selected live React instance with an explicit responsive range while keeping source ownership and execution routing internal.",
+  "version": "0.1.0+codex.20260726232909",
+  "description": "Preview local Vanilla HTML/CSS/JS and deterministically edit supported live React sources across responsive frames.",
   "author": {
     "name": "Local developer"
   },
   "skills": "./skills/",
   "interface": {
     "displayName": "Visual Code Canvas",
-    "shortDescription": "Edit a selected live instance across an intentional responsive range.",
-    "longDescription": "Visual Code Canvas starts a fullscreen project-local canvas in Codex's in-app Browser and renders the same Next.js or Vite source across five responsive frames. Ordinary editing is selected-instance-first: source ownership, coupling, and deterministic-versus-Codex execution stay internal. The default current-viewport scope writes a closed responsive interval by restoring the prior value at the next project breakpoint; users can also target the Base layer or a real project breakpoint and above. Property inputs preview immediately in the exact affected Frames and commit automatically on blur. RepeatInstanceIdentity v1 preserves the exact runtime target, while InstanceOverrideTarget v1 isolates supported local-list and shared-component callsite edits from sibling instances. Required component forwarding, callsite edits, and responsive restoration tokens commit as one atomic transaction. Every successful source write retains mapping revision, source hash, HMR, Diff, Undo, Redo, and conflict protection.",
+    "shortDescription": "Preview local web sources and edit supported React instances safely.",
+    "longDescription": "Visual Code Canvas starts a fullscreen project-local canvas in Codex's in-app Browser and renders one responsive source across five frames. A TechnologyAdapter Registry detects supported Next.js React, Vite React, and Vanilla Web selections. Next.js and Vite React retain selected-instance deterministic JSX/TSX and Tailwind writeback with mapping revision, source hash, HMR, Diff, Undo, Redo, and conflict protection. A selected .html file or a no-package static HTML directory runs on an independent loopback origin with local CSS, JavaScript, image, font, media, WASM, and multi-page navigation support. Vanilla Web is explicitly preview-only and read-only in this release; it never falls through to React instrumentation or source writeback.",
     "developerName": "Local developer",
     "category": "Productivity",
     "capabilities": [
       "Fullscreen in-app Browser canvas",
       "Responsive viewport frames",
+      "TechnologyAdapter Registry for Next.js React, Vite React and Vanilla Web",
+      "Standalone HTML file and no-package static directory selection",
+      "Independent loopback Vanilla Web runtime origin",
+      "Vanilla HTML, CSS, JavaScript, image, font, media and WASM preview",
+      "Vanilla multi-page Navigator and synchronized five-frame reload",
+      "Explicit preview-only and read-only Vanilla safety boundary",
       "Managed Next.js and Vite dev-server preview",
       "Source-service offline write protection and project-aware reconnect",
       "Stale runtime health check and launcher self-healing",
@@ -23,6 +29,10 @@
       "Live DOM-to-JSX/TSX source mapping",
       "AuthorNodeIdentity v2 for distinct authored JSX nodes",
       "RepeatInstanceIdentity v1 with exact runtime paths",
+      "Content-derived build identity across repository, MCP, Browser and installed cache",
+      "ElementTarget and TextTarget property, owner, Preview and Commit isolation",
+      "ElementTarget Accessible Name and TextTarget typography read-only source evidence",
+      "Inspector integrity gates for wrong property, owner, cross-target Preview and global propagation",
       "Selected-instance-first Inspector without technical routing choices",
       "Closed current-viewport range plus Base and project-breakpoint scopes",
       "Automatic property commit on input blur",
@@ -58,7 +68,7 @@
       "Explicit Codex handoff for user-requested structural changes"
     ],
     "defaultPrompt": [
-      "Open Visual Code Canvas in the in-app Browser. Verify the ordinary Inspector defaults to a closed current-viewport range and also exposes Base and real project breakpoint scopes without source-route choices. Confirm a selected instance previews only in affected Frames, restores the prior value at the next breakpoint, and can change style without changing a sibling instance; verify HMR, Diff, Undo, Redo, Hash, mapping revision, and conflict protection."
+      "Open Visual Code Canvas in the in-app Browser. For a selected HTML file or no-package static directory, verify Vanilla Web runs on a separate loopback origin, loads local assets and pages in five synchronized responsive Frames, and remains explicitly preview-only/read-only. For a supported Next.js or Vite React project, verify ElementTarget and TextTarget isolation plus build identity, HMR, Diff, Undo, Redo, Hash, mapping revision, and conflict protection."
     ]
   },
   "mcpServers": "./.mcp.json"

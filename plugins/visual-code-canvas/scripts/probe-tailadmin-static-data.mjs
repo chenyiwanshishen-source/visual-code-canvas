@@ -19,9 +19,12 @@ async function requestJson(path, options, expectedStatus = 200) {
     const requestBody = JSON.parse(options.body);
     const state = await (await fetch(new URL("/api/state", runtime.url))).json();
     const withSelectionTarget = (update) => {
-      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      if (update.selectionTarget) return update;
       const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
-      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      const targetKind = targetKindForProperty(update.property);
+      const target = targetKind === "text"
+        ? element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null
+        : element?.selectionTargets?.element || null;
       if (!target) return update;
       const text = target.text ?? "runtime-probe";
       return {
@@ -34,15 +37,18 @@ async function requestJson(path, options, expectedStatus = 200) {
           ownerElementId: target.ownerElementId,
           presentationOwnerElementId: target.presentationOwnerElementId,
           sourceRange: target.sourceRange,
-          directTextIndex: target.directTextIndex,
-          runtimeTextRange: {
-            runtimeTextId: `probe:${target.targetId}`,
+          ...(targetKind === "text" ? {
             directTextIndex: target.directTextIndex,
-            textNodeIndex: target.directTextIndex,
-            startOffset: 0,
-            endOffset: Math.max(1, text.length),
-            text,
-          },
+            sourceText: target.text ?? null,
+            runtimeTextRange: {
+              runtimeTextId: `probe:${target.targetId}`,
+              directTextIndex: target.directTextIndex,
+              textNodeIndex: target.directTextIndex,
+              startOffset: 0,
+              endOffset: Math.max(1, text.length),
+              text,
+            },
+          } : {}),
         },
       };
     };
@@ -87,9 +93,9 @@ try {
     initial.project.framework.id !== "next"
     || String(initial.project.framework.version).replace(/^\^/, "") !== "16.1.6"
     || initial.project.mapping.status !== "ready"
-    || initial.phase !== "M3-A4.9-selected-instance-geometry"
+    || initial.phase !== "M3-A6.1-vanilla-web-runtime-complete"
   ) {
-    throw new Error(`TailAdmin did not start with the M3-A4.9 instance-override ready Next.js 16 mapping: ${JSON.stringify({ phase: initial.phase, project: initial.project })}`);
+    throw new Error(`TailAdmin did not start with the M3-A5.1-P0 SelectionTarget-ready Next.js 16 mapping: ${JSON.stringify({ phase: initial.phase, project: initial.project })}`);
   }
 
   let target = initial.model.elements.find((element) => (
@@ -104,6 +110,9 @@ try {
     || !target.editableProperties?.includes("fontFamily")
     || !target.editableProperties?.includes("fontSize")
     || !target.editableProperties?.includes("textAlign")
+    || !target.editableProperties?.includes("textDecoration")
+    || !target.editableProperties?.includes("textTransform")
+    || !target.editableProperties?.includes("whiteSpace")
     || target.writeTargets?.textContent?.sourceAdapter !== "jsx-static-data"
     || target.writeTargets?.textContent?.repeat?.strategy !== "runtime-instance-path"
     || target.writeTargets?.fontSize?.repeat?.strategy !== "runtime-instance-path"
@@ -111,6 +120,9 @@ try {
     || target.writeTargets?.fontSize?.repeat?.stableKeyProperty !== "name"
     || target.writeTargets?.fontFamily?.repeat?.stableKeyProperty !== "name"
     || target.writeTargets?.textAlign?.repeat?.stableKeyProperty !== "name"
+    || target.writeTargets?.textDecoration?.repeat?.stableKeyProperty !== "name"
+    || target.writeTargets?.textTransform?.repeat?.stableKeyProperty !== "name"
+    || target.writeTargets?.whiteSpace?.repeat?.stableKeyProperty !== "name"
     || target.writeTargets?.textContent?.repeat?.repeatRootElementId !== target.textDataBinding?.repeatRootElementId
     || target.textDataBinding?.candidateCount !== 9
     || target.repeatStyleBinding?.candidates?.[0]?.stableKey !== "Dashboard"
@@ -143,8 +155,11 @@ try {
   const chartOptions = chartCall?.propValues.find((entry) => entry.name === "options")?.origin;
   if (
     badgeDefinition?.valueProvenance?.status !== "candidate"
-    || !badgeDefinition.editableProperties?.includes("fontSize")
-    || badgeDefinition.writeTargets?.fontSize?.sourceAdapter !== "component-callsite-class"
+    || badgeDefinition.selectionTargets?.texts?.length !== 0
+    || badgeDefinition.editableProperties?.includes("fontSize")
+    || badgeDefinition.writeTargets?.fontSize
+    || !badgeDefinition.editableProperties?.includes("borderRadius")
+    || badgeDefinition.writeTargets?.borderRadius?.sourceAdapter !== "component-callsite-class"
     || badgeDefinition.instanceCallsiteOverride?.strategy !== "component-callsite-class"
     || !orderRateCall
     || !customerRateCall
@@ -181,7 +196,7 @@ try {
       mappingRevision: badgeDefinition.mappingRevision,
       locatorFingerprint: badgeDefinition.locatorFingerprint,
       elementId: badgeDefinition.id,
-      property: "fontSize",
+      property: "borderRadius",
       runtimeValue: "9.05%",
       value: 20,
       breakpoint: "base",
@@ -193,8 +208,8 @@ try {
   if (
     !componentDefinitionWritten.includes("className?: string;")
     || !componentDefinitionWritten.includes('${className ?? ""}')
-    || !componentCallsiteWritten.includes('<Badge className="text-xl" color="error">')
-    || componentCallsiteWritten.includes('<Badge className="text-xl" color="success">')
+    || !componentCallsiteWritten.includes('<Badge className="rounded-[20px]" color="error">')
+    || componentCallsiteWritten.includes('<Badge className="rounded-[20px]" color="success">')
     || componentStyle.changes[0]?.instanceOverride?.strategy !== "component-callsite-class"
     || componentStyle.lastTransaction?.files?.length !== 2
     || !componentStyle.canUndo
@@ -205,8 +220,8 @@ try {
     })}`);
   }
   await waitForHtml(initial.project.runtime.baseUrl, (html) => (
-    /<span class="[^"]*text-xl[^"]*"[^>]*>[\s\S]{0,500}9\.05%/.test(html)
-    && !/<span class="[^"]*text-xl[^"]*"[^>]*>[\s\S]{0,500}11\.01%/.test(html)
+    /<span class="[^"]*rounded-\[20px\][^"]*"[^>]*>[\s\S]{0,500}9\.05%/.test(html)
+    && !/<span class="[^"]*rounded-\[20px\][^"]*"[^>]*>[\s\S]{0,500}11\.01%/.test(html)
   ));
   const componentUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
   if (
@@ -414,7 +429,80 @@ try {
   target = afterTextAlignUndo.model.elements.find((element) => element.id === target.id);
   if (!target) throw new Error("TailAdmin text-align cleanup lost the stable target identity.");
 
-  const recentOrderName = afterTextAlignUndo.model.elements.find((element) => (
+  const textEnumInstanceStyle = await requestJson("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: target.sourceHash,
+      mappingRevision: target.mappingRevision,
+      locatorFingerprint: target.locatorFingerprint,
+      description: "M3-A5.1 text enum instance isolation",
+      updates: [
+        {
+          elementId: target.id,
+          property: "textDecoration",
+          runtimeValue: "Dashboard",
+          runtimeInstancePath: dashboardRuntimePath,
+          value: "line-through",
+          breakpoint: "base",
+          codeScope: "instance",
+        },
+        {
+          elementId: target.id,
+          property: "textTransform",
+          runtimeValue: "Dashboard",
+          runtimeInstancePath: dashboardRuntimePath,
+          value: "capitalize",
+          breakpoint: "base",
+          codeScope: "instance",
+        },
+        {
+          elementId: target.id,
+          property: "whiteSpace",
+          runtimeValue: "Dashboard",
+          runtimeInstancePath: dashboardRuntimePath,
+          value: "pre-wrap",
+          breakpoint: "base",
+          codeScope: "instance",
+        },
+      ],
+    }),
+  });
+  const textEnumInstanceSource = await readFile(sourcePath, "utf8");
+  if (
+    textEnumInstanceStyle.changes.length !== 3
+    || !textEnumInstanceSource.includes(
+      'new WeakMap<object, string>([[navItems[0], "line-through capitalize whitespace-pre-wrap"]])',
+    )
+    || textEnumInstanceStyle.changes.some((change) => (
+      change.instanceOverride?.candidateIndex !== 0
+    ))
+  ) {
+    throw new Error("TailAdmin text enum atomic instance override did not preserve the selected stable-key candidate.");
+  }
+  await waitForHtml(initial.project.runtime.baseUrl, (html) => (
+    /class="menu-item-text line-through capitalize whitespace-pre-wrap"[^>]*>Dashboard/.test(html)
+    && !/class="menu-item-text line-through capitalize whitespace-pre-wrap"[^>]*>Charts/.test(html)
+  ));
+  const textEnumInstanceUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource || !textEnumInstanceUndone.canRedo) {
+    throw new Error("TailAdmin text enum instance Undo did not restore the exact source.");
+  }
+  const textEnumInstanceRedone = await requestJson("/api/redo", { method: "POST", body: "{}" });
+  if (
+    !(await readFile(sourcePath, "utf8")).includes(
+      'new WeakMap<object, string>([[navItems[0], "line-through capitalize whitespace-pre-wrap"]])',
+    )
+    || !textEnumInstanceRedone.canUndo
+  ) {
+    throw new Error("TailAdmin text enum instance Redo did not replay the exact override.");
+  }
+  await requestJson("/api/undo", { method: "POST", body: "{}" });
+  if (await readFile(sourcePath, "utf8") !== originalSource) {
+    throw new Error("TailAdmin text enum instance cleanup did not restore the regression copy.");
+  }
+  const afterTextEnumUndo = await requestJson("/api/state");
+
+  const recentOrderName = afterTextEnumUndo.model.elements.find((element) => (
     element.sourcePath.endsWith("/RecentOrders.tsx")
     && element.tag === "p"
     && element.textDataBinding?.propertyName === "name"
@@ -582,6 +670,8 @@ try {
       "tailadmin-selected-instance-style-override",
       "tailadmin-font-family-selected-instance-writeback",
       "tailadmin-text-align-selected-instance-writeback",
+      "tailadmin-text-enum-atomic-instance-isolation",
+      "tailadmin-text-enum-instance-undo-redo",
       "tailadmin-sibling-instance-unchanged",
       "tailadmin-component-repeat-root-instance-style-hmr",
       "tailadmin-recent-orders-sibling-unchanged",

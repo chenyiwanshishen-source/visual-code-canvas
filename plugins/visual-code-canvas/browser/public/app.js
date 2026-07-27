@@ -1,8 +1,16 @@
 import { normalizeCssColorToHex } from "./color-utils.js";
 import {
   hasTextSelectionTarget,
+  PREVIEW_STYLE_PROPERTY_NAMES,
   propertyAppliesToSelectionTarget,
+  rebaseTextSelectionTarget,
+  readonlySourceMessageMatchesSelection,
 } from "./selection-targets.js";
+import {
+  runtimeTextStyleSourceBlocksWrite,
+  staticClosedRangeTextStyleRestore,
+  textEnumTailwindTokenBelongsTo,
+} from "./text-style-utilities.js";
 
 const AUTO_BREAKPOINT_SCOPE = "auto";
 const BASE_ONLY_PROPERTIES = new Set(["textContent", "href", "target"]);
@@ -23,6 +31,7 @@ const elements = {
   projectPathInput: document.getElementById("projectPathInput"),
   importProjectButton: document.getElementById("importProjectButton"),
   pickProjectButton: document.getElementById("pickProjectButton"),
+  pickHtmlButton: document.getElementById("pickHtmlButton"),
   connectionStatus: document.getElementById("connectionStatus"),
   reconnectSourceButton: document.getElementById("reconnectSourceButton"),
   layerPanel: document.getElementById("layerPanel"),
@@ -50,6 +59,9 @@ const elements = {
   scopeHint: document.getElementById("scopeHint"),
   selectionDepth: document.getElementById("selectionDepth"),
   propertyList: document.getElementById("propertyList"),
+  readOnlySourceSection: document.getElementById("readOnlySourceSection"),
+  readOnlySourceTitle: document.getElementById("readOnlySourceTitle"),
+  readOnlySourceList: document.getElementById("readOnlySourceList"),
   writeStatus: document.getElementById("writeStatus"),
   changeDiff: document.getElementById("changeDiff"),
   revisionLabel: document.getElementById("revisionLabel"),
@@ -107,6 +119,8 @@ const canvas = {
   panning: null,
   spacePressed: false,
   eventSource: null,
+  serverEventQueue: Promise.resolve(),
+  runtimeReloadRevision: null,
   connection: {
     status: "connecting",
     retryTimer: null,
@@ -129,6 +143,7 @@ const canvas = {
     committedValue: null,
     previewValue: null,
     scopeValue: AUTO_BREAKPOINT_SCOPE,
+    commitContext: null,
     committing: false,
   },
 };
@@ -144,12 +159,7 @@ const FRAME_PRESETS = {
 const FRAME_RESIZE_STEP = 1;
 const SOURCE_RECONNECT_DELAY_MS = 1_200;
 const SOURCE_SERVICE_OFFLINE_MESSAGE = "源码服务已断开，已停止写入并正在重连";
-const PREVIEW_STYLE_PROPERTIES = new Set([
-  "padding", "borderRadius", "gap", "backgroundColor", "fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "textAlign", "alignItems", "justifyContent",
-  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
-  "marginTop", "marginRight", "marginBottom", "marginLeft",
-  "rowGap", "columnGap",
-]);
+const PREVIEW_STYLE_PROPERTIES = new Set(PREVIEW_STYLE_PROPERTY_NAMES);
 const BOUNDARY_RESULT_LABELS = {
   DIRECT: "可编辑",
   RETRYABLE_CONFLICT: "请重试",
@@ -377,6 +387,7 @@ function closeColorPicker() {
   canvas.colorPicker.committedValue = null;
   canvas.colorPicker.previewValue = null;
   canvas.colorPicker.scopeValue = AUTO_BREAKPOINT_SCOPE;
+  canvas.colorPicker.commitContext = null;
 }
 
 async function commitColorValue(value = canvas.colorPicker.previewValue) {
@@ -388,11 +399,18 @@ async function commitColorValue(value = canvas.colorPicker.previewValue) {
   if (finalValue === state.committedValue) return;
   state.committing = true;
   try {
-    await applyProperty(state.property, finalValue, {
+    const result = await applyProperty(state.property, finalValue, {
       keepColorPicker: true,
-      scopeValue: state.scopeValue,
+      commitContext: state.commitContext,
     });
     state.committedValue = finalValue;
+    if (result.selectionStillCurrent && state.elementId && state.property) {
+      state.commitContext = createPropertyCommitContext(
+        result.element,
+        canvas.selection,
+        state.scopeValue,
+      );
+    }
   } finally {
     state.committing = false;
   }
@@ -445,6 +463,11 @@ function openColorPicker(trigger) {
   canvas.colorPicker.elementId = element.id;
   canvas.colorPicker.property = trigger.dataset.colorProperty;
   canvas.colorPicker.scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
+  canvas.colorPicker.commitContext = createPropertyCommitContext(
+    element,
+    canvas.selection,
+    canvas.colorPicker.scopeValue,
+  );
   const normalized = normalizeColorInput(trigger.dataset.colorValue);
   if (!normalized) throw new Error("当前颜色无法转换为可编辑格式。");
   canvas.colorPicker.committedValue = normalized;
@@ -517,6 +540,7 @@ function updateSourceServiceControls() {
   elements.reconnectSourceButton.disabled = canvas.connection.retrying;
   elements.importProjectButton.disabled = !online;
   elements.pickProjectButton.disabled = !online;
+  elements.pickHtmlButton.disabled = !online;
   if (canvas.server) {
     renderInspector();
     updateHistoryButtons();
@@ -569,6 +593,40 @@ function rememberProjectInUrl(projectPath) {
   history.replaceState(null, "", url);
 }
 
+function activeAdapterId(server = canvas.server) {
+  return server?.project?.adapterId
+    || server?.project?.runtime?.adapterId
+    || server?.adapterId
+    || server?.project?.framework?.adapterId
+    || server?.project?.framework?.id
+    || null;
+}
+
+function projectSelectionIdentity(server = canvas.server) {
+  const project = server?.project || {};
+  const selection = project.selection || project.runtime?.selection || server?.selection || {};
+  return {
+    selectedPath: project.selectedPath || selection.selectedPath || project.path || "",
+    selectionKind: project.selectionKind || selection.selectionKind || "project-directory",
+  };
+}
+
+function projectIdentityPath(server = canvas.server) {
+  return projectSelectionIdentity(server).selectedPath;
+}
+
+function projectDisplayName(server = canvas.server) {
+  const identity = projectSelectionIdentity(server);
+  if (identity.selectionKind === "source-file" && identity.selectedPath) {
+    return identity.selectedPath.split(/[\\/]/).filter(Boolean).at(-1) || server?.project?.name || "HTML 文件";
+  }
+  return server?.project?.name || "当前项目";
+}
+
+function isVanillaWebProject(server = canvas.server) {
+  return activeAdapterId(server) === "vanilla-web";
+}
+
 async function reconnectSourceService({ manual = false } = {}) {
   if (canvas.connection.retrying) return false;
   canvas.connection.retrying = true;
@@ -577,10 +635,14 @@ async function reconnectSourceService({ manual = false } = {}) {
   try {
     await loadServerState({ preserveLayout: true, restoreRequestedProject: true });
     markSourceServiceOnline();
-    elements.connectionStatus.textContent = canvas.server.project.mode === "live"
-      ? "真实项目已恢复 · 源码映射就绪"
-      : "源码服务已恢复";
-    elements.writeStatus.textContent = "源码服务已恢复，可以继续写入";
+    elements.connectionStatus.textContent = isVanillaWebProject()
+      ? "Vanilla Web · 仅预览/只读"
+      : canvas.server.project.mode === "live"
+        ? "真实项目已恢复 · 源码映射就绪"
+        : "源码服务已恢复";
+    elements.writeStatus.textContent = isVanillaWebProject()
+      ? "Vanilla Web · 仅预览/只读"
+      : "源码服务已恢复，可以继续写入";
     toast("源码服务已恢复");
     return true;
   } catch {
@@ -844,7 +906,7 @@ function navigateActiveFrameHistory(delta) {
 }
 
 function projectPreferenceKey(name) {
-  const projectPath = canvas.server?.project?.path || "default";
+  const projectPath = projectIdentityPath() || "default";
   return `vcc:${name}:${projectPath}`;
 }
 
@@ -866,7 +928,9 @@ function writeStoredPreference(name, value) {
 
 function restoreProjectPreferences() {
   const storedMode = readStoredPreference("interaction-mode");
-  canvas.interactionMode = storedMode === "interact" ? "interact" : "edit";
+  canvas.interactionMode = isVanillaWebProject() || storedMode === "interact"
+    ? "interact"
+    : "edit";
   setNavigatorTab(readStoredPreference("navigator-tab") === "layers" ? "layers" : "pages");
   canvas.layerPanelCollapsed = readStoredPreference("layer-panel-collapsed") === "true";
   elements.layerPanel.classList.toggle("is-collapsed", canvas.layerPanelCollapsed);
@@ -875,18 +939,22 @@ function restoreProjectPreferences() {
     "aria-label",
     canvas.layerPanelCollapsed ? "展开导航器" : "折叠导航器",
   );
-  document.body.dataset.interactionMode = canvas.interactionMode;
-  for (const button of document.querySelectorAll("[data-interaction-mode]")) {
-    const active = button.dataset.interactionMode === canvas.interactionMode;
-    button.classList.toggle("is-active", active);
-    button.setAttribute("aria-pressed", String(active));
-  }
+  syncInteractionMode();
 }
 
 function syncInteractionMode() {
+  const vanillaReadOnly = isVanillaWebProject();
+  if (vanillaReadOnly) canvas.interactionMode = "interact";
   document.body.dataset.interactionMode = canvas.interactionMode;
   for (const button of document.querySelectorAll("[data-interaction-mode]")) {
+    const editButton = button.dataset.interactionMode === "edit";
     const active = button.dataset.interactionMode === canvas.interactionMode;
+    button.disabled = vanillaReadOnly && editButton;
+    if (editButton) {
+      button.title = vanillaReadOnly
+        ? "Vanilla Web 当前仅预览/只读，源码编辑尚未开放"
+        : "编辑模式：选择并修改元素 (D)";
+    }
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
   }
@@ -902,6 +970,10 @@ function syncInteractionMode() {
 
 function setInteractionMode(mode, { announce = true, persist = true } = {}) {
   const nextMode = mode === "interact" ? "interact" : "edit";
+  if (isVanillaWebProject() && nextMode === "edit") {
+    if (announce) toast("Vanilla Web 当前仅预览/只读，编辑模式尚未开放");
+    return;
+  }
   if (canvas.interactionMode === nextMode && document.body.dataset.interactionMode === nextMode) return;
   const lockedRoute = nextMode === "edit" ? lockActiveInteractionRoute() : null;
   canvas.interactionMode = nextMode;
@@ -1057,8 +1129,15 @@ function restoreLayout(snapshot) {
 function updateHistoryButtons() {
   if (!canvas.server) return;
   const offline = !sourceServiceOnline();
-  elements.undoButton.disabled = offline || (canvas.history.undo.length === 0 && !canvas.server.canUndo);
-  elements.redoButton.disabled = offline || (canvas.history.redo.length === 0 && !canvas.server.canRedo);
+  const vanillaReadOnly = isVanillaWebProject();
+  elements.undoButton.disabled = vanillaReadOnly
+    || offline
+    || (canvas.history.undo.length === 0 && !canvas.server.canUndo);
+  elements.redoButton.disabled = vanillaReadOnly
+    || offline
+    || (canvas.history.redo.length === 0 && !canvas.server.canRedo);
+  elements.undoButton.title = vanillaReadOnly ? "Vanilla Web 仅预览/只读，不提供撤销写回" : "撤销";
+  elements.redoButton.title = vanillaReadOnly ? "Vanilla Web 仅预览/只读，不提供重做写回" : "重做";
 }
 
 function recordOperation(operation) {
@@ -1149,10 +1228,23 @@ function responsivePropertyUpdates(
   const updates = [{ property, value, breakpoint: range.breakpoint }];
   if (range.end) {
     const restore = effectivePropertyResolution(element, property, range.end.minWidth);
-    if (restore?.value == null) {
+    const runtimeSource = runtimeTypographySourceEntry(property);
+    const staticRestore = RUNTIME_SOURCE_GUARDED_PROPERTIES.has(property)
+      && runtimeSource?.origin === "browser-default"
+      ? staticClosedRangeTextStyleRestore({
+          property,
+          element,
+          elementById: sourceElement,
+          width: range.end.minWidth,
+          breakpoints: canvas.server?.breakpoints,
+          defaultValue: canvas.server?.styleDefinitions?.[property]?.defaultValue,
+        })
+      : { proven: false, value: null };
+    const restoreValue = restore?.value ?? (staticRestore.proven ? staticRestore.value : null);
+    if (restoreValue == null) {
       throw new Error(`无法确定 ${range.end.label} 档位的原值，已停止当前视窗范围写入。`);
     }
-    updates.push({ property, value: restore.value, breakpoint: range.end.id });
+    updates.push({ property, value: restoreValue, breakpoint: range.end.id });
   }
   return { ...range, updates };
 }
@@ -1213,13 +1305,19 @@ const PROPERTY_TAILWIND_PATTERNS = {
 
 function authoredResponsiveResolution(element, property, width) {
   const pattern = PROPERTY_TAILWIND_PATTERNS[property];
-  if (!pattern) return null;
+  const exactTextEnum = ["textDecoration", "textTransform", "whiteSpace"].includes(property);
+  if (!pattern && !exactTextEnum) return null;
   let result = null;
   for (const breakpoint of canvas.server?.breakpoints || []) {
     if (breakpoint.id === "base" || breakpoint.minWidth > width) continue;
     const prefix = `${breakpoint.id}:`;
     const token = (element.classes || []).find((className) => (
-      className.startsWith(prefix) && pattern.test(className.slice(prefix.length))
+      className.startsWith(prefix)
+      && (
+        exactTextEnum
+          ? textEnumTailwindTokenBelongsTo(property, className.slice(prefix.length))
+          : pattern.test(className.slice(prefix.length))
+      )
     ));
     if (token) result = { breakpoint: breakpoint.id, token, rawToken: token.slice(prefix.length), value: null };
   }
@@ -1309,6 +1407,7 @@ function createFrame(preset, x) {
 function createDefaultGroup(page, y = 120) {
   canvas.pageCounter += 1;
   let frameX = 0;
+  const groupRefreshKey = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const frames = [
     FRAME_PRESETS.mobile,
     FRAME_PRESETS.tablet,
@@ -1317,6 +1416,7 @@ function createDefaultGroup(page, y = 120) {
     FRAME_PRESETS.wide,
   ].map((preset) => {
     const frame = createFrame(preset, frameX);
+    frame.refreshKey = groupRefreshKey;
     frame.browsingRoute = page.route;
     frameX += frame.width + 80;
     return frame;
@@ -1345,6 +1445,7 @@ function previewUrl(group, frame) {
   if (canvas.server.project.mode === "live") {
     const url = new URL(group.route, canvas.server.project.runtime.baseUrl);
     url.searchParams.set("__vcc_frame", frame.id);
+    url.searchParams.set("__vcc_reload", String(frame.refreshKey));
     return url.toString();
   }
   const params = new URLSearchParams({
@@ -1636,7 +1737,7 @@ function labelForWidth(width) {
 }
 
 function restoreSelectionToFrame(frameId) {
-  const selection = canvas.selection;
+  const selection = cloneSelectionForCommit(canvas.selection);
   if (!selection || selection.frameId === frameId) return Boolean(selection);
   const node = frameTreeNode(selection.elementId, frameId);
   if (!node) return false;
@@ -1677,6 +1778,7 @@ function restoreSelectionToFrame(frameId) {
     runtimeTextRange,
     runtimeTextRanges: normalizeRuntimeTextRanges(selectedInstance.runtimeTextRanges),
     runtimeProperties: selectedInstance.runtimeProperties || {},
+    runtimeReadOnlySources: null,
     runtimePath,
   };
   return true;
@@ -1697,13 +1799,16 @@ function activateFrame(frameId) {
   syncFrameSelection();
 }
 
-function refreshFrames(frameIds = currentGroup()?.frames.map((frame) => frame.id) || []) {
+function refreshFrames(
+  frameIds = currentGroup()?.frames.map((frame) => frame.id) || [],
+  { refreshKey = `${Date.now()}-${Math.random().toString(36).slice(2)}` } = {},
+) {
   for (const frameId of frameIds) {
     const entry = allFrames().find(({ frame }) => frame.id === frameId);
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frameId)}"]`);
     if (!entry || !iframe) continue;
     canvas.frameTrees.delete(frameId);
-    entry.frame.refreshKey = Date.now() + Math.random();
+    entry.frame.refreshKey = refreshKey;
     iframe.src = previewUrl(entry.group, entry.frame);
   }
   renderLayerNavigator();
@@ -1868,6 +1973,144 @@ function selectionTargetPayload(selection = canvas.selection) {
     runtimeTextRange: selection?.targetKind === "text"
       ? normalizeRuntimeTextRange(selection.runtimeTextRange)
       : null,
+  };
+}
+
+function cloneSelectionForCommit(selection) {
+  if (!selection) return null;
+  return {
+    ...selection,
+    runtimeTextRange: normalizeRuntimeTextRange(selection.runtimeTextRange),
+    runtimeTextRanges: normalizeRuntimeTextRanges(selection.runtimeTextRanges),
+    runtimeProperties: { ...(selection.runtimeProperties || {}) },
+    runtimePath: normalizedRuntimePath(selection.runtimePath),
+  };
+}
+
+function cloneSelectionTargetForCommit(target) {
+  if (!target) return null;
+  return {
+    ...target,
+    sourceRange: target.sourceRange ? { ...target.sourceRange } : null,
+    runtimeTextRange: normalizeRuntimeTextRange(target.runtimeTextRange),
+  };
+}
+
+function sameSelectionExecutionIdentity(left, right) {
+  const a = selectionIdentity(left);
+  const b = selectionIdentity(right);
+  const leftRange = normalizeRuntimeTextRange(left?.runtimeTextRange);
+  const rightRange = normalizeRuntimeTextRange(right?.runtimeTextRange);
+  return Boolean(a && b
+    && a.frameId === b.frameId
+    && a.targetKind === b.targetKind
+    && a.elementId === b.elementId
+    && a.runtimeId === b.runtimeId
+    && a.instanceIndex === b.instanceIndex
+    && a.instanceCount === b.instanceCount
+    && a.runtimePathKey === b.runtimePathKey
+    && (left?.ownerElementId || left?.elementId) === (right?.ownerElementId || right?.elementId)
+    && (left?.presentationOwnerElementId || left?.elementId) === (
+      right?.presentationOwnerElementId || right?.elementId
+    )
+    && (leftRange?.runtimeTextId || null) === (rightRange?.runtimeTextId || null)
+    && (leftRange?.directTextIndex ?? null) === (rightRange?.directTextIndex ?? null)
+    && (leftRange?.textNodeIndex ?? null) === (rightRange?.textNodeIndex ?? null)
+    && (leftRange?.startOffset ?? null) === (rightRange?.startOffset ?? null)
+    && (leftRange?.endOffset ?? null) === (rightRange?.endOffset ?? null)
+    && normalizedTextIdentity(leftRange?.text) === normalizedTextIdentity(rightRange?.text));
+}
+
+function selectionForServerModel(selectionSnapshot, nextServer) {
+  if (
+    !selectionSnapshot
+    || !sameSelectionIdentity(selectionSnapshot)
+    || !sameSelectionExecutionIdentity(selectionSnapshot, canvas.selection)
+  ) return { selectionStillCurrent: false, selection: null };
+  const nextElement = nextServer?.model?.elements?.find((candidate) => (
+    candidate.id === selectionSnapshot.elementId
+  )) || null;
+  if (!nextElement) return { selectionStillCurrent: true, selection: null };
+  if (selectionSnapshot.targetKind !== "text") {
+    const target = selectionTargetForElement(
+      nextElement,
+      selectionSnapshot.targetKind || "element",
+      selectionSnapshot.targetId || null,
+    );
+    return {
+      selectionStillCurrent: true,
+      selection: target?.targetId === selectionSnapshot.targetId ? canvas.selection : null,
+    };
+  }
+  const rebasedSelection = rebaseTextSelectionTarget(canvas.selection, nextElement);
+  return {
+    selectionStillCurrent: true,
+    selection: rebasedSelection
+      && sameSelectionExecutionIdentity(selectionSnapshot, rebasedSelection)
+      ? rebasedSelection
+      : null,
+  };
+}
+
+function replaceCanvasServerState(nextServer, {
+  selectionSnapshot = null,
+  preserveSelection = false,
+} = {}) {
+  const resolution = preserveSelection
+    ? selectionForServerModel(selectionSnapshot, nextServer)
+    : { selectionStillCurrent: false, selection: null };
+  const currentSelection = projectSelectionIdentity(canvas.server);
+  const nextSelection = projectSelectionIdentity(nextServer);
+  const projectChanged = currentSelection.selectedPath !== nextSelection.selectedPath
+    || currentSelection.selectionKind !== nextSelection.selectionKind
+    || activeAdapterId(canvas.server) !== activeAdapterId(nextServer);
+  canvas.server = nextServer;
+  if (projectChanged) canvas.runtimeReloadRevision = null;
+  const previousTargetId = canvas.selection?.targetId || null;
+  if (resolution.selection) canvas.selection = resolution.selection;
+  const selectionRebased = Boolean(
+    resolution.selection
+    && resolution.selection.targetId !== previousTargetId
+  );
+  if (selectionRebased && nextServer?.project?.mode !== "fixture") {
+    syncFrameSelection();
+  }
+  return {
+    selectionStillCurrent: resolution.selectionStillCurrent,
+    selectionValid: Boolean(resolution.selection),
+    selectionRebased,
+  };
+}
+
+function createPropertyCommitContext(
+  element,
+  selection = canvas.selection,
+  scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+) {
+  if (!element || !selection || selection.elementId !== element.id) return null;
+  const frozenSelection = cloneSelectionForCommit(selection);
+  const selectionTarget = cloneSelectionTargetForCommit(
+    selectionTargetPayload(frozenSelection),
+  );
+  if (!selectionTarget) return null;
+  if (selectionTarget.targetKind === "text" && !selectionTarget.runtimeTextRange) return null;
+  const frame = allFrames().find(({ frame: candidate }) => (
+    candidate.id === frozenSelection.frameId
+  ))?.frame || currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  return {
+    version: 1,
+    elementId: element.id,
+    selection: frozenSelection,
+    selectionIdentity: selectionIdentity(frozenSelection),
+    selectionTarget,
+    expectedHash: element.sourceHash || canvas.server?.sourceHash || null,
+    mappingRevision: element.mappingRevision ?? null,
+    locatorFingerprint: element.locatorFingerprint || null,
+    runtimeValue: frozenSelection.runtimeValue || null,
+    runtimeInstancePath: normalizedRuntimePath(frozenSelection.runtimePath),
+    frame: { ...frame },
+    scopeValue,
+    previewSessionId: `preview-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   };
 }
 
@@ -2203,6 +2446,9 @@ function previewElementsForFrame(frame) {
         letterSpacing: previewPixel(value("letterSpacing")),
         color: value("color") || "",
         textAlign: value("textAlign") || "",
+        textDecorationLine: value("textDecoration") || "",
+        textTransform: value("textTransform") || "",
+        whiteSpace: value("whiteSpace") || "",
         left: previewPixel(value("left")),
         right: previewPixel(value("right")),
         top: previewPixel(value("top")),
@@ -2222,7 +2468,10 @@ function previewElementsForFrame(frame) {
   });
 }
 
-function syncFramePreviews(frameIds = allFrames().map(({ frame }) => frame.id)) {
+function syncFramePreviews(
+  frameIds = allFrames().map(({ frame }) => frame.id),
+  { stylePreviewAdoptions = [] } = {},
+) {
   if (canvas.server?.project?.mode !== "fixture") return;
   for (const frameId of frameIds) {
     const entry = allFrames().find(({ frame }) => frame.id === frameId);
@@ -2233,13 +2482,30 @@ function syncFramePreviews(frameIds = allFrames().map(({ frame }) => frame.id)) 
       type: "vcc:update-preview",
       frameId,
       elements: previewElements,
+      stylePreviewAdoptions,
     }, "*");
   }
   syncFrameSelection();
 }
 
-function previewTextInFrames(elementId, value) {
-  const selectionTarget = selectionTargetPayload(canvas.selection);
+function previewRuntimeIdentity(elementId, commitContext = null) {
+  const selection = commitContext?.selection || canvas.selection;
+  const matches = selection?.elementId === elementId;
+  return {
+    selection,
+    selectionTarget: commitContext?.selectionTarget || selectionTargetPayload(selection),
+    instanceIndex: matches ? selection.instanceIndex : null,
+    instanceCount: matches ? selection.instanceCount : 0,
+    runtimeId: matches ? selection.runtimeId : null,
+    runtimePath: matches ? selection.runtimePath : null,
+    previewSessionId: commitContext?.previewSessionId
+      || `preview-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  };
+}
+
+function previewTextInFrames(elementId, value, commitContext = null) {
+  const identity = previewRuntimeIdentity(elementId, commitContext);
+  const selectionTarget = identity.selectionTarget;
   if (!selectionTarget?.runtimeTextRange) return;
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
@@ -2247,43 +2513,45 @@ function previewTextInFrames(elementId, value) {
       type: "vcc:preview-text",
       frameId: frame.id,
       elementId,
-      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
-      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
-      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
-      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      instanceIndex: identity.instanceIndex,
+      instanceCount: identity.instanceCount,
+      runtimeId: identity.runtimeId,
+      runtimePath: identity.runtimePath,
       selectionTarget,
       value: String(value),
     }, "*");
   }
 }
 
-function previewHrefInFrames(elementId, value) {
+function previewHrefInFrames(elementId, value, commitContext = null) {
+  const identity = previewRuntimeIdentity(elementId, commitContext);
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
     iframe?.contentWindow?.postMessage({
       type: "vcc:preview-href",
       frameId: frame.id,
       elementId,
-      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
-      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
-      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
-      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      instanceIndex: identity.instanceIndex,
+      instanceCount: identity.instanceCount,
+      runtimeId: identity.runtimeId,
+      runtimePath: identity.runtimePath,
       value: String(value),
     }, "*");
   }
 }
 
-function previewTargetInFrames(elementId, value) {
+function previewTargetInFrames(elementId, value, commitContext = null) {
+  const identity = previewRuntimeIdentity(elementId, commitContext);
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
     iframe?.contentWindow?.postMessage({
       type: "vcc:preview-target",
       frameId: frame.id,
       elementId,
-      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
-      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
-      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
-      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      instanceIndex: identity.instanceIndex,
+      instanceCount: identity.instanceCount,
+      runtimeId: identity.runtimeId,
+      runtimePath: identity.runtimePath,
       value: String(value),
     }, "*");
   }
@@ -2294,11 +2562,16 @@ function previewStyleInFrames(
   property,
   value,
   scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  commitContext = null,
 ) {
   if (!PREVIEW_STYLE_PROPERTIES.has(property)) return;
-  const element = elementForSelection();
-  const sourceFrame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
-  const breakpoint = selectedBreakpointForProperty(element, property, sourceFrame, scopeValue);
+  const identity = previewRuntimeIdentity(elementId, commitContext);
+  const element = canvas.server?.model?.elements?.find((candidate) => candidate.id === elementId)
+    || elementForSelection(identity.selection);
+  if (!element) return;
+  const sourceFrame = commitContext?.frame || currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
+  const frozenScopeValue = commitContext?.scopeValue || scopeValue;
+  const breakpoint = selectedBreakpointForProperty(element, property, sourceFrame, frozenScopeValue);
   const numericProperties = new Set([
     "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
     "marginTop", "marginRight", "marginBottom", "marginLeft", "borderRadius",
@@ -2315,7 +2588,7 @@ function previewStyleInFrames(
       property,
       breakpoint,
       frame.width,
-      scopeValue,
+      frozenScopeValue,
       sourceFrame,
     )
       ? cssValue
@@ -2324,18 +2597,20 @@ function previewStyleInFrames(
       type: "vcc:preview-style",
       frameId: frame.id,
       elementId,
-      instanceIndex: canvas.selection?.elementId === elementId ? canvas.selection.instanceIndex : null,
-      instanceCount: canvas.selection?.elementId === elementId ? canvas.selection.instanceCount : 0,
-      runtimeId: canvas.selection?.elementId === elementId ? canvas.selection.runtimeId : null,
-      runtimePath: canvas.selection?.elementId === elementId ? canvas.selection.runtimePath : null,
+      instanceIndex: identity.instanceIndex,
+      instanceCount: identity.instanceCount,
+      runtimeId: identity.runtimeId,
+      runtimePath: identity.runtimePath,
       property,
       value: frameValue,
+      previewSessionId: identity.previewSessionId,
     }, "*");
   }
 }
 
-function settleStylePreviewInFrames(element, property, expectedToken, selection) {
+function settleStylePreviewInFrames(element, property, expectedToken, commitContext) {
   if (!PREVIEW_STYLE_PROPERTIES.has(property) || !expectedToken) return null;
+  const identity = previewRuntimeIdentity(element.id, commitContext);
   const settlementId = `preview-settlement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   for (const { frame } of allFrames()) {
     const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
@@ -2345,13 +2620,14 @@ function settleStylePreviewInFrames(element, property, expectedToken, selection)
       frameId: frame.id,
       settlementId,
       elementId: element.id,
-      instanceIndex: selection?.instanceIndex ?? null,
-      instanceCount: selection?.instanceCount ?? 0,
-      runtimeId: selection?.runtimeId || null,
-      runtimePath: selection?.runtimePath || null,
+      instanceIndex: identity.instanceIndex,
+      instanceCount: identity.instanceCount,
+      runtimeId: identity.runtimeId,
+      runtimePath: identity.runtimePath,
       property,
       expectedToken,
       expectedValue,
+      previewSessionId: identity.previewSessionId,
     }, "*");
   }
   return settlementId;
@@ -2362,11 +2638,14 @@ function previewPropertyInFrames(
   property,
   value,
   scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  commitContext = null,
 ) {
-  if (property === "textContent") previewTextInFrames(elementId, value);
-  if (property === "href") previewHrefInFrames(elementId, value);
-  if (property === "target") previewTargetInFrames(elementId, value);
-  if (PREVIEW_STYLE_PROPERTIES.has(property)) previewStyleInFrames(elementId, property, value, scopeValue);
+  if (property === "textContent") previewTextInFrames(elementId, value, commitContext);
+  if (property === "href") previewHrefInFrames(elementId, value, commitContext);
+  if (property === "target") previewTargetInFrames(elementId, value, commitContext);
+  if (PREVIEW_STYLE_PROPERTIES.has(property)) {
+    previewStyleInFrames(elementId, property, value, scopeValue, commitContext);
+  }
 }
 
 function cancelPropertyPreviewInFrames(
@@ -2374,12 +2653,32 @@ function cancelPropertyPreviewInFrames(
   property,
   committedValue,
   scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  commitContext = null,
 ) {
+  if (PREVIEW_STYLE_PROPERTIES.has(property) && commitContext?.previewSessionId) {
+    const identity = previewRuntimeIdentity(elementId, commitContext);
+    for (const { frame } of allFrames()) {
+      const iframe = elements.canvasWorld.querySelector(`[data-frame-iframe="${CSS.escape(frame.id)}"]`);
+      iframe?.contentWindow?.postMessage({
+        type: "vcc:cancel-style-preview",
+        frameId: frame.id,
+        elementId,
+        instanceIndex: identity.instanceIndex,
+        instanceCount: identity.instanceCount,
+        runtimeId: identity.runtimeId,
+        runtimePath: identity.runtimePath,
+        property,
+        previewSessionId: identity.previewSessionId,
+      }, "*");
+    }
+    return;
+  }
   previewPropertyInFrames(
     elementId,
     property,
-    PREVIEW_STYLE_PROPERTIES.has(property) ? "" : committedValue,
+    committedValue,
     scopeValue,
+    commitContext,
   );
 }
 
@@ -2425,6 +2724,65 @@ function normalizeRuntimeTextRange(value) {
 function normalizeRuntimeTextRanges(value) {
   if (!Array.isArray(value)) return [];
   return value.map(normalizeRuntimeTextRange).filter(Boolean);
+}
+
+const READONLY_TYPOGRAPHY_FIELDS = new Set([
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "color",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
+]);
+const READONLY_SOURCE_ORIGINS = new Set([
+  "direct",
+  "inherited",
+  "propagated-from-ancestor",
+  "browser-default",
+  "unproven",
+]);
+const ACCESSIBLE_NAME_SOURCES = new Set([
+  "aria-label",
+  "aria-labelledby",
+  "alt",
+  "label",
+  "value",
+  "title",
+  "text-content",
+  "none",
+  "unproven",
+]);
+
+function boundedRuntimeString(value, limit = 160) {
+  return String(value || "").replace(/\s+/g, " ").trim().slice(0, limit);
+}
+
+function normalizeReadOnlySources(value) {
+  if (!value || value.version !== 1) return null;
+  const typography = Array.isArray(value.typography)
+    ? value.typography.flatMap((entry) => {
+        const property = String(entry?.property || "");
+        const origin = String(entry?.origin || "");
+        if (!READONLY_TYPOGRAPHY_FIELDS.has(property) || !READONLY_SOURCE_ORIGINS.has(origin)) return [];
+        return [{
+          property,
+          origin,
+          value: boundedRuntimeString(entry.value, 120),
+          ownerSourceId: boundedRuntimeString(entry.ownerSourceId, 120) || null,
+          ownerTag: boundedRuntimeString(entry.ownerTag, 32) || null,
+        }];
+      })
+    : [];
+  const accessibleSource = String(value.accessibleName?.source || "unproven");
+  const accessibleName = {
+    value: boundedRuntimeString(value.accessibleName?.value, 160),
+    source: ACCESSIBLE_NAME_SOURCES.has(accessibleSource) ? accessibleSource : "unproven",
+  };
+  return { version: 1, typography, accessibleName };
 }
 
 function runtimePathIdentityMatches(candidatePath, desiredPath) {
@@ -2488,6 +2846,7 @@ function resolveRuntimeSelection(frameId, path, depth, explicit = {}) {
       explicit.runtimeTextRanges || chosen?.runtimeTextRanges,
     ),
     runtimeProperties: explicit.runtimeProperties || chosen?.runtimeProperties || {},
+    runtimeReadOnlySources: null,
     runtimePath: explicitPath,
   };
 }
@@ -2560,6 +2919,7 @@ function selectFromPath(frameId, path, depth, {
     runtimeTextRange: resolvedRuntimeTextRange,
     runtimeTextRanges: normalizeRuntimeTextRanges(runtimeSelection.runtimeTextRanges),
     runtimeProperties: runtimeSelection.runtimeProperties || {},
+    runtimeReadOnlySources: null,
     runtimePath: runtimeSelection.runtimePath,
   };
   for (const id of resolvedPath.slice(0, resolvedDepth + (resolvedTargetKind === "text" ? 1 : 0))) {
@@ -2586,6 +2946,7 @@ function frameEntryForMessage(event) {
 }
 
 function handleFrameMessage(event) {
+  if (isVanillaWebProject()) return;
   const payload = event.data;
   if (!payload?.type?.startsWith?.("vcc:")) return;
   const sourceEntry = frameEntryForMessage(event);
@@ -2625,6 +2986,14 @@ function handleFrameMessage(event) {
     toast(data.reason === "external-origin"
       ? "外部链接不会覆盖画布，请在独立 Browser 标签中打开"
       : "新窗口或父级跳转已被画布安全拦截");
+    return;
+  }
+  if (data.type === "vcc:selection-readonly-sources") {
+    const selection = canvas.selection;
+    if (!readonlySourceMessageMatchesSelection(selection, data)) return;
+    selection.runtimeReadOnlySources = normalizeReadOnlySources(data.sources);
+    renderReadOnlySources();
+    refreshRuntimeGuardedPropertyInputs();
     return;
   }
   if (data.type === "vcc:frame-tree") {
@@ -2962,7 +3331,10 @@ function propertyOwnerLabel(element, property) {
 
 function propertyControl(element, property, definition, width) {
   const resolved = resolvedProperty(element, property, width);
-  const runtimeValue = canvas.selection?.elementId === element.id
+  const runtimeSource = runtimeTypographySourceEntry(property);
+  const runtimeValueProven = !runtimeSource
+    || ["direct", "inherited"].includes(runtimeSource.origin);
+  const runtimeValue = canvas.selection?.elementId === element.id && runtimeValueProven
     ? property === "textContent"
       ? canvas.selection.runtimeValue
       : canvas.selection.runtimeProperties?.[property] ?? null
@@ -3005,6 +3377,26 @@ function propertyControl(element, property, definition, width) {
         right: "右对齐",
         end: "结束",
         justify: "两端对齐",
+      },
+      textDecoration: {
+        none: "无",
+        underline: "下划线",
+        overline: "上划线",
+        "line-through": "删除线",
+      },
+      textTransform: {
+        none: "保持原样",
+        uppercase: "全部大写",
+        lowercase: "全部小写",
+        capitalize: "首字母大写",
+      },
+      whiteSpace: {
+        normal: "正常换行",
+        nowrap: "不换行",
+        pre: "保留空白",
+        "pre-line": "保留换行",
+        "pre-wrap": "保留空白并换行",
+        "break-spaces": "保留并断开空格",
       },
     };
     const knownValue = definition.allowedValues.some((option) => option === value);
@@ -3189,37 +3581,178 @@ function renderValueProvenance(element) {
   `;
 }
 
+const READONLY_TYPOGRAPHY_LABELS = {
+  fontFamily: "字体",
+  fontSize: "字号",
+  fontWeight: "字重",
+  lineHeight: "行高",
+  letterSpacing: "字间距",
+  color: "文字颜色",
+  textAlign: "对齐",
+  textDecoration: "文字装饰线",
+  textTransform: "大小写",
+  whiteSpace: "空白与换行",
+};
+const READONLY_SOURCE_LABELS = {
+  direct: "当前元素直接声明",
+  inherited: "继承",
+  "propagated-from-ancestor": "祖先文字装饰传播",
+  "browser-default": "浏览器默认",
+  unproven: "当前无法证明",
+};
+
+const RUNTIME_SOURCE_GUARDED_PROPERTIES = new Set([
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
+]);
+
+function runtimeTypographySourceEntry(property) {
+  return (canvas.selection?.runtimeReadOnlySources?.typography || [])
+    .find((entry) => entry.property === property) || null;
+}
+
+function runtimeSourceBlocksPropertyWrite(property) {
+  return runtimeTextStyleSourceBlocksWrite(
+    canvas.server?.project?.mode,
+    property,
+    runtimeTypographySourceEntry(property),
+  );
+}
+
+function refreshRuntimeGuardedPropertyInputs() {
+  for (const input of elements.propertyList.querySelectorAll(".property-input")) {
+    if (!RUNTIME_SOURCE_GUARDED_PROPERTIES.has(input.dataset.property)) continue;
+    input.disabled = input.dataset.baseDisabled === "true"
+      || runtimeSourceBlocksPropertyWrite(input.dataset.property);
+  }
+}
+const ACCESSIBLE_NAME_SOURCE_LABELS = {
+  "aria-label": "aria-label",
+  "aria-labelledby": "aria-labelledby",
+  alt: "alt",
+  label: "关联 label",
+  value: "value",
+  title: "title",
+  "text-content": "可访问文字内容",
+  none: "未发现",
+  unproven: "当前无法证明",
+};
+
+function renderReadOnlySources() {
+  const targetKind = canvas.selection?.targetKind;
+  const targetSelected = targetKind === "element" || targetKind === "text";
+  elements.readOnlySourceSection.hidden = !targetSelected;
+  if (!targetSelected) {
+    elements.readOnlySourceList.replaceChildren();
+    return;
+  }
+  const textSelected = targetKind === "text";
+  elements.readOnlySourceTitle.textContent = textSelected ? "排版来源" : "语义来源";
+  const sources = normalizeReadOnlySources(canvas.selection.runtimeReadOnlySources);
+  if (!sources) {
+    elements.readOnlySourceList.innerHTML = `
+      <div class="readonly-source-empty" data-readonly-source-state="pending">
+        正在读取当前${textSelected ? "文字" : "元素"}实例的来源…
+      </div>
+    `;
+    return;
+  }
+  if (!textSelected) {
+    const accessibleName = sources.accessibleName;
+    const accessibleValue = accessibleName.value || (
+      accessibleName.source === "unproven"
+        ? "当前无法证明可访问名称"
+        : "未发现可访问名称"
+    );
+    elements.readOnlySourceList.innerHTML = `
+      <div
+        class="readonly-source-row readonly-source-row-accessible"
+        data-readonly-source-field="accessibleName"
+        data-readonly-source-origin="${escapeHtml(accessibleName.source)}"
+      >
+        <span>Accessible Name</span>
+        <div>
+          <strong>${escapeHtml(accessibleValue)}</strong>
+          <small>${escapeHtml(ACCESSIBLE_NAME_SOURCE_LABELS[accessibleName.source])} · ElementTarget 只读</small>
+        </div>
+      </div>
+    `;
+    return;
+  }
+  const presentationOwner = elementForSelection();
+  const presentationOwnerLabel = presentationOwner?.sourceId
+    || (presentationOwner?.tag ? `<${presentationOwner.tag}>` : "当前元素");
+  const typographyRows = sources.typography.map((entry) => {
+    const owner = ["inherited", "propagated-from-ancestor"].includes(entry.origin)
+      ? entry.ownerSourceId || (entry.ownerTag ? `<${entry.ownerTag}>` : "未映射祖先")
+      : "";
+    const origin = owner
+      ? `${READONLY_SOURCE_LABELS[entry.origin]} · ${owner}`
+      : READONLY_SOURCE_LABELS[entry.origin];
+    return `
+      <div
+        class="readonly-source-row"
+        data-readonly-source-field="${escapeHtml(entry.property)}"
+        data-readonly-source-origin="${escapeHtml(entry.origin)}"
+      >
+        <span>${escapeHtml(READONLY_TYPOGRAPHY_LABELS[entry.property] || entry.property)}</span>
+        <div>
+          <strong>${escapeHtml(entry.value || "—")}</strong>
+          <small>${escapeHtml(origin)}</small>
+        </div>
+      </div>
+    `;
+  }).join("");
+  elements.readOnlySourceList.innerHTML = `
+    <div class="readonly-source-subheading">TextTarget 呈现 owner · ${escapeHtml(presentationOwnerLabel)}</div>
+    ${typographyRows || '<div class="readonly-source-empty" data-readonly-source-state="unproven">当前无法证明排版来源。</div>'}
+  `;
+}
+
 function renderInspector({ resetBreakpoint = false } = {}) {
   if (!canvas.server) return;
-  const editEnabled = canvas.interactionMode === "edit" && sourceServiceOnline();
+  const vanillaReadOnly = isVanillaWebProject();
+  const editEnabled = !vanillaReadOnly
+    && canvas.interactionMode === "edit"
+    && sourceServiceOnline();
   const livePreview = canvas.server.project.mode === "live";
   const liveMapped = livePreview && canvas.server.project.mapping?.status === "ready";
   const entry = currentFrameEntry();
   const frame = entry?.frame || FRAME_PRESETS.desktop;
   const element = elementForSelection();
   elements.activeFrameLabel.textContent = `${frame.label} · ${frame.width}`;
-  elements.sourceCode.textContent = livePreview
-    ? liveMapped
+  elements.sourceCode.textContent = vanillaReadOnly
+    ? "Vanilla Web 静态页面预览已连接。当前阶段只读取并运行本地 HTML、CSS、JavaScript 与资源，不提供 DOM → 源码映射或文件写回。"
+    : livePreview
+      ? liveMapped
       ? element?.sourceSnippet || "映射已就绪。点击真实页面中的元素查看对应 JSX/TSX 开始标签。"
       : "真实项目预览已连接，但当前项目没有可用的 DOM → JSX/TSX 映射入口。"
-    : canvas.server.source;
-  elements.revisionLabel.textContent = liveMapped
+      : canvas.server.source;
+  elements.revisionLabel.textContent = vanillaReadOnly
+    ? "Vanilla Web · 只读"
+    : liveMapped
     ? `已连接 · Revision ${canvas.server.revision}`
     : livePreview
       ? "Live Preview"
       : `Revision ${canvas.server.revision}`;
-  elements.breakpointScope.disabled = !editEnabled || (livePreview && !liveMapped);
-  elements.codeScope.disabled = livePreview && !liveMapped;
+  elements.breakpointScope.disabled = vanillaReadOnly
+    || !editEnabled
+    || (livePreview && !liveMapped);
+  elements.codeScope.disabled = vanillaReadOnly || (livePreview && !liveMapped);
   renderBreakpointOptions();
   renderCodeScopeOptions(element, liveMapped);
   renderLocalHierarchy();
+  renderReadOnlySources();
   if (!livePreview || liveMapped) {
     updateScopeHint();
     if (elements.writeStatus.textContent.startsWith("真实项目预览")) elements.writeStatus.textContent = "等待修改";
   }
   updateHistoryButtons();
   const lastChange = canvas.server.lastTransaction?.changes?.at(-1);
-  elements.changeDiff.textContent = livePreview
+  elements.changeDiff.textContent = vanillaReadOnly
+    ? "预览不会修改本地文件"
+    : livePreview
     ? liveMapped
       ? lastChange
         ? `${lastChange.beforeToken || "∅"} → ${lastChange.afterToken}`
@@ -3228,7 +3761,11 @@ function renderInspector({ resetBreakpoint = false } = {}) {
     : lastChange
       ? `${lastChange.beforeToken || "∅"} → ${lastChange.afterToken}`
       : "暂无画布修改";
-  if (livePreview && !liveMapped) {
+  if (vanillaReadOnly) {
+    elements.impactLabel.textContent = "仅预览";
+    elements.scopeHint.textContent = "Vanilla Web 当前不建立源码属性归属，Inspector 不会写入 HTML、CSS 或 JavaScript。";
+    elements.writeStatus.textContent = "Vanilla Web · 仅预览/只读";
+  } else if (livePreview && !liveMapped) {
     elements.impactLabel.textContent = "预览模式";
     elements.scopeHint.textContent = "当前项目未建立可靠源码定位，因此不会写入项目文件。";
     elements.writeStatus.textContent = "真实项目预览已连接，源码写入保持关闭";
@@ -3241,35 +3778,45 @@ function renderInspector({ resetBreakpoint = false } = {}) {
 
   if (!element || !canvas.selection) {
     closeColorPicker();
-    elements.selectionTitle.textContent = !editEnabled
-      ? sourceServiceOnline() ? "交互模式" : "源码服务已断开"
+    elements.selectionTitle.textContent = vanillaReadOnly
+      ? "Vanilla Web · 仅预览"
+      : !editEnabled
+        ? sourceServiceOnline() ? "交互模式" : "源码服务已断开"
       : liveMapped
       ? "选择真实页面元素"
       : livePreview
         ? "真实项目预览"
         : "尚未选择元素";
-    elements.sourceLocation.textContent = liveMapped
+    elements.sourceLocation.textContent = vanillaReadOnly
+      ? "HTML/CSS/JS 写回尚未开放"
+      : liveMapped
       ? "DOM → JSX/TSX 映射已就绪"
       : livePreview
         ? "当前项目无法建立源码映射"
         : "—";
-    elements.layoutMode.textContent = livePreview ? "Live page" : "—";
+    elements.layoutMode.textContent = vanillaReadOnly
+      ? "Preview only"
+      : livePreview ? "Live page" : "—";
     elements.selectionDepth.textContent = "层级 0";
-    elements.propertyList.innerHTML = livePreview
+    elements.propertyList.innerHTML = vanillaReadOnly
+      ? `<div class="empty-state live-preview-state vanilla-readonly-state"><strong>Vanilla Web · 仅预览/只读</strong><span>五个 Frame 使用服务端发现的同一页面与同一静态运行时。Inspector 编辑、Undo/Redo 和源码写回均保持关闭。</span></div>`
+      : livePreview
       ? liveMapped
         ? `<div class="empty-state live-preview-state"><strong>源码定位与属性归属已经运行</strong><span>点击页面元素。静态 JSX 文字、原生静态 href/target，以及四边内外间距、双轴 Gap 等静态 Tailwind 属性可直接写回。</span></div>`
         : `<div class="empty-state live-preview-state"><strong>真实页面已经运行</strong><span>当前项目缺少可用的插桩入口，继续保持只读。</span></div>`
       : `<div class="empty-state"><strong>选择一个页面元素</strong><span>单击选择外层盒子，双击逐层下钻，Esc 返回父级。</span></div>`;
     if (!livePreview) {
       elements.propertyList.innerHTML = `<div class="empty-state"><strong>${editEnabled ? "选择一个页面元素" : "页面交互已开启"}</strong><span>${editEnabled ? "单击会直达最深可映射元素；也可从左侧层级树精确选择，Esc 返回父级。" : "链接、按钮、输入和页面滚动保持原本行为；切换到编辑模式后再选择元素。"}</span></div>`;
-    } else if (!editEnabled) {
+    } else if (!editEnabled && !vanillaReadOnly) {
       elements.propertyList.innerHTML = sourceServiceOnline()
         ? '<div class="empty-state live-preview-state"><strong>页面交互已开启</strong><span>链接、按钮、输入和页面滚动保持原本行为；当前不会拦截点击或写入源码。</span></div>'
         : '<div class="empty-state live-preview-state"><strong>源码服务已断开</strong><span>画布正在后台重连；连接恢复前所有源码写入保持关闭。</span></div>';
     }
     renderBreadcrumbs();
     if (livePreview) {
-      elements.selectionBreadcrumbs.innerHTML = liveMapped
+      elements.selectionBreadcrumbs.innerHTML = vanillaReadOnly
+        ? "<span>Vanilla Web · 仅预览/只读</span>"
+        : liveMapped
         ? "<span>选择页面中的内容开始修改</span>"
         : "<span>Live Preview · 只读</span>";
     }
@@ -3337,15 +3884,19 @@ function renderInspector({ resetBreakpoint = false } = {}) {
   elements.propertyList.innerHTML = propertyControls.length || contextNotes.length
     ? [...propertyControls, ...contextNotes].filter(Boolean).join("")
     : '<div class="empty-state"><strong>暂时不能修改这个元素</strong><span>系统无法安全保存这个位置的修改，请选择相邻层级重试。</span></div>';
-  const renderedSelection = canvas.selection ? {
-    ...canvas.selection,
-    runtimeProperties: { ...(canvas.selection.runtimeProperties || {}) },
-    runtimePath: normalizedRuntimePath(canvas.selection.runtimePath),
-  } : null;
   const renderedScope = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE;
+  const renderedCommitContext = createPropertyCommitContext(
+    element,
+    canvas.selection,
+    renderedScope,
+  );
 
   for (const input of elements.propertyList.querySelectorAll(".property-input")) {
-    input.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(input.dataset.property));
+    const baseDisabled = !editEnabled
+      || !renderedCommitContext
+      || (livePreview && !element.editableProperties?.includes(input.dataset.property));
+    input.dataset.baseDisabled = String(baseDisabled);
+    input.disabled = baseDisabled || runtimeSourceBlocksPropertyWrite(input.dataset.property);
     input.addEventListener("focus", () => {
       setGeometryPropertyInSelection(input.dataset.property);
       updateScopeHint(input.dataset.property);
@@ -3360,27 +3911,38 @@ function renderInspector({ resetBreakpoint = false } = {}) {
       if (input.value === committedValue || committing) return;
       const nextValue = input.value;
       committing = true;
-      applyProperty(input.dataset.property, nextValue, { selection: renderedSelection, scopeValue: renderedScope })
+      applyProperty(input.dataset.property, nextValue, { commitContext: renderedCommitContext })
         .then((result) => {
           committedValue = nextValue;
-          if (result?.selectionStillCurrent && PREVIEW_STYLE_PROPERTIES.has(input.dataset.property)) {
+          if (PREVIEW_STYLE_PROPERTIES.has(input.dataset.property)) {
             if (result.change?.changed && result.change.afterToken) {
               settleStylePreviewInFrames(
                 result.element,
                 input.dataset.property,
                 result.change.afterToken,
-                renderedSelection,
+                renderedCommitContext,
               );
-            } else if (sameSelectionIdentity(renderedSelection)) {
-              previewPropertyInFrames(element.id, input.dataset.property, "", renderedScope);
+            } else {
+              cancelPropertyPreviewInFrames(
+                element.id,
+                input.dataset.property,
+                committedValue,
+                renderedScope,
+                renderedCommitContext,
+              );
             }
           }
         })
         .catch((error) => {
           input.value = committedValue;
-          if (sameSelectionIdentity(renderedSelection)
-            && (["text", "enum"].includes(input.dataset.kind) || input.type === "number")) {
-            cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          if (["text", "enum"].includes(input.dataset.kind) || input.type === "number") {
+            cancelPropertyPreviewInFrames(
+              element.id,
+              input.dataset.property,
+              committedValue,
+              renderedScope,
+              renderedCommitContext,
+            );
           }
           handleActionError(error);
         })
@@ -3389,24 +3951,48 @@ function renderInspector({ resetBreakpoint = false } = {}) {
         });
     };
     if (input.dataset.kind === "text") {
-      input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
+      input.addEventListener("input", () => previewPropertyInFrames(
+        element.id,
+        input.dataset.property,
+        input.value,
+        renderedScope,
+        renderedCommitContext,
+      ));
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(
+            element.id,
+            input.dataset.property,
+            committedValue,
+            renderedScope,
+            renderedCommitContext,
+          );
           return;
         }
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") commit();
       });
       input.addEventListener("blur", commit);
     } else if (input.dataset.kind === "enum") {
-      input.addEventListener("change", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
+      input.addEventListener("change", () => previewPropertyInFrames(
+        element.id,
+        input.dataset.property,
+        input.value,
+        renderedScope,
+        renderedCommitContext,
+      ));
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(
+            element.id,
+            input.dataset.property,
+            committedValue,
+            renderedScope,
+            renderedCommitContext,
+          );
           return;
         }
         if (event.key === "Enter") {
@@ -3417,13 +4003,25 @@ function renderInspector({ resetBreakpoint = false } = {}) {
       input.addEventListener("blur", commit);
     } else {
       if (input.type === "number") {
-        input.addEventListener("input", () => previewPropertyInFrames(element.id, input.dataset.property, input.value, renderedScope));
+        input.addEventListener("input", () => previewPropertyInFrames(
+          element.id,
+          input.dataset.property,
+          input.value,
+          renderedScope,
+          renderedCommitContext,
+        ));
       }
       input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           input.value = committedValue;
-          cancelPropertyPreviewInFrames(element.id, input.dataset.property, committedValue, renderedScope);
+          cancelPropertyPreviewInFrames(
+            element.id,
+            input.dataset.property,
+            committedValue,
+            renderedScope,
+            renderedCommitContext,
+          );
           return;
         }
         if (event.key !== "Enter") return;
@@ -3439,7 +4037,9 @@ function renderInspector({ resetBreakpoint = false } = {}) {
   }
 
   for (const trigger of elements.propertyList.querySelectorAll("[data-color-property]")) {
-    trigger.disabled = !editEnabled || (livePreview && !element.editableProperties?.includes(trigger.dataset.colorProperty));
+    trigger.disabled = !editEnabled
+      || !renderedCommitContext
+      || (livePreview && !element.editableProperties?.includes(trigger.dataset.colorProperty));
     trigger.addEventListener("focus", () => {
       setGeometryPropertyInSelection(trigger.dataset.colorProperty);
       updateScopeHint(trigger.dataset.colorProperty);
@@ -3529,57 +4129,105 @@ async function applyProperty(property, value, {
   keepColorPicker = false,
   selection = canvas.selection,
   scopeValue = elements.breakpointScope.value || AUTO_BREAKPOINT_SCOPE,
+  commitContext = null,
 } = {}) {
   requireEditMode();
-  const element = elementForSelection(selection);
-  if (!element) throw new Error("请先选择一个元素。");
   requireSourceServiceOnline();
+  if (runtimeSourceBlocksPropertyWrite(property)) {
+    throw new Error("当前 TextTarget 的运行时来源尚未证明，已停止属性写入。");
+  }
+  const initialElement = commitContext
+    ? canvas.server?.model?.elements?.find((candidate) => candidate.id === commitContext.elementId) || null
+    : elementForSelection(selection);
+  const context = commitContext || createPropertyCommitContext(
+    initialElement,
+    selection,
+    scopeValue,
+  );
+  if (!context?.selectionTarget || !context.selectionIdentity) {
+    throw new Error("编辑目标上下文不完整，请重新选择后再修改。");
+  }
+  const element = canvas.server?.model?.elements?.find((candidate) => (
+    candidate.id === context.elementId
+  )) || null;
+  if (!element) throw new Error("原编辑目标已经不存在，已安全取消写入。");
+  if (
+    context.expectedHash
+    && element.sourceHash
+    && context.expectedHash !== element.sourceHash
+  ) {
+    throw new Error("编辑期间源码已经变化，旧控件写入已安全取消。");
+  }
   elements.writeStatus.textContent = "正在保存修改…";
-  const frame = currentFrameEntry()?.frame || FRAME_PRESETS.desktop;
-  const plan = responsivePropertyUpdates(element, property, value, frame, scopeValue);
+  const frame = context.frame || FRAME_PRESETS.desktop;
+  const frozenScopeValue = context.scopeValue || AUTO_BREAKPOINT_SCOPE;
+  const plan = responsivePropertyUpdates(element, property, value, frame, frozenScopeValue);
   const common = {
     elementId: element.id,
-    selectionTarget: selectionTargetPayload(selection),
-    expectedHash: element.sourceHash || canvas.server.sourceHash,
-    mappingRevision: element.mappingRevision,
-    locatorFingerprint: element.locatorFingerprint,
-    runtimeValue: selection?.runtimeValue || null,
-    runtimeInstancePath: selection?.runtimePath || null,
+    selectionTarget: context.selectionTarget,
+    expectedHash: context.expectedHash,
+    mappingRevision: context.mappingRevision,
+    locatorFingerprint: context.locatorFingerprint,
+    runtimeValue: context.runtimeValue,
+    runtimeInstancePath: context.runtimeInstancePath,
     codeScope: "instance",
   };
   const next = await requestJson("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: common.expectedHash,
-      mappingRevision: element.mappingRevision,
-      locatorFingerprint: element.locatorFingerprint,
+      mappingRevision: context.mappingRevision,
+      locatorFingerprint: context.locatorFingerprint,
       updates: plan.updates.map((update) => ({ ...common, ...update })),
       description: `${element.id}.${property} @ ${plan.breakpoint}${plan.end ? `..<${plan.end.id}` : ""}`,
     }),
   });
   recordSourceOperation(next, `${element.id}.${property}`);
-  canvas.server = next;
+  const serverReplacement = replaceCanvasServerState(next, {
+    selectionSnapshot: context.selection,
+    preserveSelection: true,
+  });
   const change = next.changes?.find((candidate) => (
     candidate.property === property && candidate.breakpoint === plan.breakpoint
   )) || next.changes?.[0];
-  const selectionStillCurrent = sameSelectionIdentity(selection);
+  const selectionStillCurrent = serverReplacement.selectionStillCurrent;
   if (change?.changed && property === "textContent" && element.textSourceKind === "jsx-static-data" && selectionStillCurrent) {
     canvas.selection.runtimeValue = String(value);
   }
   const nextElement = next.model?.elements?.find((candidate) => candidate.id === element.id) || element;
   const frameEffect = ["textContent", "href", "target"].includes(property)
     ? ""
-    : propertyFrameEffectMessage(nextElement, property, plan.breakpoint, scopeValue, frame);
+    : propertyFrameEffectMessage(nextElement, property, plan.breakpoint, frozenScopeValue, frame);
   elements.writeStatus.textContent = change?.changed
     ? `已写入 ${change.beforeToken || "新建"} → ${change.afterToken}${frameEffect}`
     : `${change?.afterToken || property} 已是当前值`;
-  if (selectionStillCurrent) {
+  if (change?.changed) {
+    syncFramePreviews(undefined, {
+      stylePreviewAdoptions: (
+        PREVIEW_STYLE_PROPERTIES.has(property)
+        && context.previewSessionId
+      )
+        ? [{
+            elementId: element.id,
+            property,
+            previewSessionId: context.previewSessionId,
+          }]
+        : [],
+    });
+  }
+  if (selectionStillCurrent || !elements.propertyList.contains(document.activeElement)) {
     renderInspector();
+  }
+  if (selectionStillCurrent) {
     if (!keepColorPicker) closeColorPicker();
-    syncFramePreviews();
     toast(elements.writeStatus.textContent);
   }
-  return { selectionStillCurrent, selection: selectionIdentity(selection), change, element: nextElement };
+  return {
+    selectionStillCurrent,
+    selection: context.selectionIdentity,
+    change,
+    element: nextElement,
+  };
 }
 
 async function applyAlignment(horizontal, vertical) {
@@ -3631,7 +4279,10 @@ async function applyAlignment(horizontal, vertical) {
     }),
   });
   recordSourceOperation(next, `${element.id}.alignment`);
-  canvas.server = next;
+  replaceCanvasServerState(next, {
+    selectionSnapshot: selection,
+    preserveSelection: true,
+  });
   const horizontalLabels = { start: "左对齐", center: "水平居中", end: "右对齐" };
   const verticalLabels = { start: "上对齐", center: "垂直居中", end: "下对齐" };
   elements.writeStatus.textContent = `已设置 ${horizontalLabels[horizontal]}、${verticalLabels[vertical]}`;
@@ -3651,6 +4302,7 @@ function normalizePixelValue(property, value) {
 async function applyAbsoluteMove(data) {
   requireEditMode();
   requireSourceServiceOnline();
+  const selectionSnapshot = cloneSelectionForCommit(canvas.selection);
   const element = canvas.server.model.elements.find((candidate) => candidate.id === data.targetId);
   const entry = currentFrameEntry();
   if (!element || !entry || element.layout !== "absolute") return;
@@ -3685,7 +4337,10 @@ async function applyAbsoluteMove(data) {
     }),
   });
   recordSourceOperation(next, `拖动绝对定位元素 ${element.id}`);
-  canvas.server = next;
+  replaceCanvasServerState(next, {
+    selectionSnapshot,
+    preserveSelection: true,
+  });
   elements.writeStatus.textContent = "绝对定位已写回源码";
   renderInspector();
   syncFramePreviews();
@@ -3695,6 +4350,7 @@ async function applyAbsoluteMove(data) {
 async function applyGapDrag(data) {
   requireEditMode();
   requireSourceServiceOnline();
+  const selectionSnapshot = cloneSelectionForCommit(canvas.selection);
   const element = canvas.server.model.elements.find((candidate) => candidate.id === data.targetId);
   if (!element?.properties?.gap) return;
   elements.codeScope.value = "instance";
@@ -3729,7 +4385,10 @@ async function applyGapDrag(data) {
     }),
   });
   recordSourceOperation(next, `拖动 ${element.id} 子元素间距`);
-  canvas.server = next;
+  replaceCanvasServerState(next, {
+    selectionSnapshot,
+    preserveSelection: true,
+  });
   elements.writeStatus.textContent = `Gap 已写回 ${value}px`;
   renderInspector();
   syncFramePreviews();
@@ -3737,6 +4396,9 @@ async function applyGapDrag(data) {
 }
 
 async function undo() {
+  if (isVanillaWebProject()) {
+    throw new Error("Vanilla Web 当前仅预览/只读，没有可撤销的源码写回。");
+  }
   const operation = canvas.history.undo.at(-1);
   if (operation?.kind === "layout") {
     restoreLayout(operation.before);
@@ -3746,7 +4408,12 @@ async function undo() {
     updateHistoryButtons();
   } else {
     requireSourceServiceOnline();
-    canvas.server = await requestJson("/api/undo", { method: "POST", body: "{}" });
+    const selectionSnapshot = cloneSelectionForCommit(canvas.selection);
+    const next = await requestJson("/api/undo", { method: "POST", body: "{}" });
+    replaceCanvasServerState(next, {
+      selectionSnapshot,
+      preserveSelection: true,
+    });
     if (operation?.kind === "source") {
       canvas.history.undo.pop();
       canvas.history.redo.push(operation);
@@ -3759,6 +4426,9 @@ async function undo() {
 }
 
 async function redo() {
+  if (isVanillaWebProject()) {
+    throw new Error("Vanilla Web 当前仅预览/只读，没有可重做的源码写回。");
+  }
   const operation = canvas.history.redo.at(-1);
   if (operation?.kind === "layout") {
     restoreLayout(operation.after);
@@ -3768,7 +4438,12 @@ async function redo() {
     updateHistoryButtons();
   } else {
     requireSourceServiceOnline();
-    canvas.server = await requestJson("/api/redo", { method: "POST", body: "{}" });
+    const selectionSnapshot = cloneSelectionForCommit(canvas.selection);
+    const next = await requestJson("/api/redo", { method: "POST", body: "{}" });
+    replaceCanvasServerState(next, {
+      selectionSnapshot,
+      preserveSelection: true,
+    });
     if (operation?.kind === "source") {
       canvas.history.redo.pop();
       canvas.history.undo.push(operation);
@@ -3884,21 +4559,45 @@ function addPageFromRoute() {
 }
 
 function renderProject() {
-  elements.projectName.textContent = canvas.server.project.name;
-  elements.projectPopoverName.textContent = canvas.server.project.name;
-  elements.projectPath.textContent = canvas.server.project.path;
-  elements.projectPathInput.value = canvas.server.project.path;
-  rememberProjectInUrl(canvas.server.project.path);
+  const selectionIdentity = projectSelectionIdentity();
+  const displayName = projectDisplayName();
+  elements.projectName.textContent = displayName;
+  elements.projectPopoverName.textContent = displayName;
+  elements.projectPath.textContent = selectionIdentity.selectedPath;
+  elements.projectPathInput.value = selectionIdentity.selectedPath;
+  elements.projectPathInput.dataset.selectionKind = selectionIdentity.selectionKind;
+  rememberProjectInUrl(selectionIdentity.selectedPath);
   const runtime = canvas.server.project.runtime;
-  elements.projectRuntimeStatus.textContent = canvas.server.project.mode === "live"
-    ? `${runtime.framework.label} · ${runtime.packageManager} · ${runtime.mapping?.status === "ready" ? `源码映射 ${runtime.mapping.editableElementCount}/${runtime.mapping.elementCount}` : "只读预览"} · ${runtime.baseUrl}`
-    : "Fixture 验证模式 · 确定性源码写回";
+  const vanillaReadOnly = isVanillaWebProject();
+  const runtimeLabel = runtime?.framework?.label
+    || canvas.server.project.framework?.label
+    || "真实项目";
+  elements.projectRuntimeStatus.textContent = vanillaReadOnly
+    ? `Vanilla Web · 仅预览/只读 · ${selectionIdentity.selectionKind === "source-file" ? `HTML 文件 ${displayName} · ` : ""}${runtime.baseUrl}`
+    : canvas.server.project.mode === "live"
+      ? `${runtimeLabel} · ${runtime.packageManager} · ${runtime.mapping?.status === "ready" ? `源码映射 ${runtime.mapping.editableElementCount}/${runtime.mapping.elementCount}` : "只读预览"} · ${runtime.baseUrl}`
+      : "Fixture 验证模式 · 确定性源码写回";
   elements.projectRuntimeStatus.dataset.mode = canvas.server.project.mode;
-  elements.connectionStatus.textContent = canvas.server.project.mode === "live"
-    ? runtime.mapping?.status === "ready"
+  elements.projectRuntimeStatus.dataset.adapter = activeAdapterId() || "";
+  elements.projectRuntimeStatus.dataset.selectionKind = selectionIdentity.selectionKind;
+  document.body.dataset.adapter = activeAdapterId() || "fixture";
+  elements.connectionStatus.textContent = vanillaReadOnly
+    ? "Vanilla Web · 仅预览/只读"
+    : canvas.server.project.mode === "live"
+      ? runtime.mapping?.status === "ready"
       ? `真实项目已连接 · 源码映射就绪`
-      : `真实项目已连接 · ${runtime.framework.label} · 只读`
-    : "源码服务已连接";
+      : `真实项目已连接 · ${runtimeLabel} · 只读`
+      : "源码服务已连接";
+  elements.addPageButton.disabled = vanillaReadOnly;
+  elements.addPageButton.title = vanillaReadOnly
+    ? "Vanilla Web 页面由服务端静态目录发现"
+    : "添加页面";
+  elements.navigatorLayersTab.disabled = vanillaReadOnly;
+  elements.navigatorLayersTab.title = vanillaReadOnly
+    ? "Vanilla Web 当前没有源码图层映射"
+    : "";
+  if (vanillaReadOnly && canvas.navigatorTab !== "pages") setNavigatorTab("pages");
+  syncInteractionMode();
   renderRouteNavigation();
   elements.pageList.innerHTML = canvas.server.pages.map((page) => `
     <button type="button" data-page-route="${escapeHtml(page.route)}">
@@ -3908,6 +4607,12 @@ function renderProject() {
   `).join("");
   for (const button of elements.pageList.querySelectorAll("[data-page-route]")) {
     button.addEventListener("click", () => {
+      if (vanillaReadOnly) {
+        const page = canvas.server.pages.find((candidate) => candidate.route === button.dataset.pageRoute);
+        navigateToDiscoveredPage(page);
+        togglePopover(elements.projectPopover, false);
+        return;
+      }
       elements.pageRouteInput.value = button.dataset.pageRoute;
       togglePopover(elements.projectPopover, false);
       togglePopover(elements.addPagePopover, true);
@@ -3917,15 +4622,16 @@ function renderProject() {
 
 async function importProject() {
   const projectDir = elements.projectPathInput.value.trim();
-  if (!projectDir) throw new Error("请输入项目路径。");
+  if (!projectDir) throw new Error("请输入 HTML 文件或项目目录的绝对路径。");
   const originalText = elements.importProjectButton.textContent;
   elements.importProjectButton.disabled = true;
   elements.importProjectButton.textContent = "启动中…";
   try {
-    canvas.server = await requestJson("/api/project", {
+    const next = await requestJson("/api/project", {
       method: "POST",
       body: JSON.stringify({ projectDir }),
     });
+    replaceCanvasServerState(next);
     canvas.selection = null;
     canvas.frameTrees.clear();
     canvas.expandedLayers.clear();
@@ -3949,10 +4655,11 @@ async function pickProject() {
   elements.pickProjectButton.disabled = true;
   elements.pickProjectButton.textContent = "启动中…";
   try {
-    canvas.server = await requestJson("/api/project/pick", {
+    const next = await requestJson("/api/project/pick", {
       method: "POST",
       body: "{}",
     });
+    replaceCanvasServerState(next);
     canvas.selection = null;
     canvas.frameTrees.clear();
     canvas.expandedLayers.clear();
@@ -3968,7 +4675,36 @@ async function pickProject() {
     toast(canvas.server.project.mode === "live" ? "真实项目已启动并挂载" : "Fixture 项目已挂载到画布");
   } finally {
     elements.pickProjectButton.disabled = false;
-    elements.pickProjectButton.textContent = "选择文件夹";
+    elements.pickProjectButton.textContent = "选择项目文件夹";
+  }
+}
+
+async function pickHtmlProject() {
+  const originalText = elements.pickHtmlButton.textContent;
+  elements.pickHtmlButton.disabled = true;
+  elements.pickHtmlButton.textContent = "启动中…";
+  try {
+    const next = await requestJson("/api/project/pick-html", {
+      method: "POST",
+      body: "{}",
+    });
+    replaceCanvasServerState(next);
+    canvas.selection = null;
+    canvas.frameTrees.clear();
+    canvas.expandedLayers.clear();
+    restoreProjectPreferences();
+    initializePageGroups();
+    resetOperationHistory();
+    renderProject();
+    renderCanvas();
+    fitCanvas();
+    renderInspector();
+    renderLayerNavigator();
+    togglePopover(elements.projectPopover, false);
+    toast("Vanilla Web HTML 已挂载为仅预览/只读");
+  } finally {
+    elements.pickHtmlButton.disabled = false;
+    elements.pickHtmlButton.textContent = originalText;
   }
 }
 
@@ -4002,20 +4738,79 @@ async function prepareHandoff() {
   }
 }
 
+function projectEventLabel(payload) {
+  const projectPath = payload?.selectedPath || payload?.projectPath || payload?.projectDir || "";
+  return String(projectPath).split(/[\\/]/).filter(Boolean).at(-1) || "所选项目";
+}
+
+function clearRuntimeInspectionState() {
+  closeColorPicker();
+  canvas.selection = null;
+  canvas.frameTrees.clear();
+  canvas.expandedLayers.clear();
+}
+
+function reconcileVanillaPageGroups() {
+  if (!isVanillaWebProject()) return;
+  const pages = Array.isArray(canvas.server?.pages) ? canvas.server.pages : [];
+  if (!pages.length) return;
+  for (const group of canvas.pageGroups) {
+    const page = pages.find((candidate) => candidate.id === group.pageId)
+      || pages.find((candidate) => pageMatchesRoute(candidate, group.route))
+      || pages[0];
+    group.pageId = page.id;
+    group.title = page.title;
+    group.route = page.route;
+    for (const frame of group.frames) {
+      frame.browsingRoute = page.route;
+      frame.canGoBack = false;
+      frame.canGoForward = false;
+    }
+  }
+}
+
+function reloadAllVanillaFrames() {
+  if (!isVanillaWebProject()) return;
+  if (
+    canvas.server?.revision != null
+    && canvas.runtimeReloadRevision === canvas.server.revision
+  ) return;
+  canvas.runtimeReloadRevision = canvas.server?.revision ?? null;
+  clearRuntimeInspectionState();
+  reconcileVanillaPageGroups();
+  reconcileCanvasLayout();
+  const frameIds = allFrames().map(({ frame }) => frame.id);
+  refreshFrames(frameIds, {
+    refreshKey: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  });
+  renderRouteNavigation();
+  renderLayerNavigator();
+  renderInspector();
+}
+
 function connectSourceEvents() {
   canvas.eventSource?.close();
   const eventSource = new EventSource("/api/events");
   canvas.eventSource = eventSource;
-  eventSource.onmessage = async (event) => {
-    const payload = JSON.parse(event.data);
+  eventSource.onmessage = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    canvas.serverEventQueue = canvas.serverEventQueue
+      .catch(() => {})
+      .then(async () => {
     if (payload.type === "connected") {
       if (!sourceServiceOnline()) await reconnectSourceService();
       return;
     }
     if (payload.type === "project-changing") {
-      elements.connectionStatus.textContent = `正在切换到 ${payload.projectDir.split(/[\\/]/).at(-1)}…`;
+      elements.connectionStatus.textContent = `正在切换到 ${projectEventLabel(payload)}…`;
       elements.importProjectButton.disabled = true;
       elements.pickProjectButton.disabled = true;
+      elements.pickHtmlButton.disabled = true;
       return;
     }
     if (payload.type === "project-change-error") {
@@ -4025,12 +4820,11 @@ function connectSourceEvents() {
       return;
     }
     if (payload.type === "project-changed") {
-      closeColorPicker();
-      canvas.selection = null;
+      clearRuntimeInspectionState();
       resetOperationHistory();
       await loadServerState({ preserveLayout: false });
       updateSourceServiceControls();
-      toast(`已切换到 ${payload.projectDir.split(/[\\/]/).at(-1)}`);
+      toast(`已切换到 ${projectEventLabel(payload)}`);
       return;
     }
     if (payload.type === "source-error") {
@@ -4039,8 +4833,19 @@ function connectSourceEvents() {
       return;
     }
     if (payload.type === "pages-changed") {
+      if (isVanillaWebProject()) clearRuntimeInspectionState();
       await loadServerState({ preserveLayout: true });
+      if (isVanillaWebProject()) reloadAllVanillaFrames();
       toast("页面目录已根据源码更新");
+      return;
+    }
+    if (
+      payload.type === "runtime-reload-required"
+      || payload.runtimeReloadRequired === true
+    ) {
+      clearRuntimeInspectionState();
+      await loadServerState({ preserveLayout: true });
+      if (isVanillaWebProject()) reloadAllVanillaFrames();
       return;
     }
     if (payload.type !== "source-changed") return;
@@ -4060,6 +4865,10 @@ function connectSourceEvents() {
         ? "检测到外部保存，源码定位已重建，请重新选择元素"
         : "检测到外部保存，画布已实时更新");
     }
+      })
+      .catch((error) => {
+        handleActionError(error);
+      });
   };
   eventSource.onerror = () => {
     markSourceServiceOffline();
@@ -4067,15 +4876,21 @@ function connectSourceEvents() {
 }
 
 async function loadServerState({ preserveLayout = false, restoreRequestedProject = false, message } = {}) {
+  const selectionSnapshot = preserveLayout
+    ? cloneSelectionForCommit(canvas.selection)
+    : null;
   let state = await requestJson("/api/state");
   const projectPath = restoreRequestedProject ? requestedProjectPath() : "";
-  if (projectPath && state.project.path !== projectPath) {
+  if (projectPath && projectIdentityPath(state) !== projectPath) {
     state = await requestJson("/api/project", {
       method: "POST",
       body: JSON.stringify({ projectDir: projectPath }),
     });
   }
-  canvas.server = state;
+  replaceCanvasServerState(state, {
+    selectionSnapshot,
+    preserveSelection: preserveLayout,
+  });
   if (!preserveLayout) {
     canvas.frameTrees.clear();
     canvas.expandedLayers.clear();
@@ -4090,11 +4905,13 @@ async function loadServerState({ preserveLayout = false, restoreRequestedProject
   if (preserveLayout) syncFramePreviews();
   document.body.dataset.ready = "true";
   markSourceServiceOnline();
-  elements.connectionStatus.textContent = state.project.mode === "live"
-    ? state.project.mapping?.status === "ready"
+  elements.connectionStatus.textContent = isVanillaWebProject(state)
+    ? "Vanilla Web · 仅预览/只读"
+    : state.project.mode === "live"
+      ? state.project.mapping?.status === "ready"
       ? "真实项目已连接 · 源码映射就绪"
       : `真实项目已连接 · ${state.project.runtime.framework.label} · 只读`
-    : "源码服务已连接";
+      : "源码服务已连接";
   if (message) {
     elements.writeStatus.textContent = message;
     toast(message);
@@ -4239,6 +5056,7 @@ function bindControls() {
   elements.createPageButton.addEventListener("click", addPageFromRoute);
   elements.importProjectButton.addEventListener("click", () => importProject().catch(handleActionError));
   elements.pickProjectButton.addEventListener("click", () => pickProject().catch(handleActionError));
+  elements.pickHtmlButton.addEventListener("click", () => pickHtmlProject().catch(handleActionError));
   elements.reconnectSourceButton.addEventListener("click", () => reconnectSourceService({ manual: true }));
   elements.openHandoffButton.addEventListener("click", openHandoff);
   elements.annotationButton.addEventListener("click", openHandoff);

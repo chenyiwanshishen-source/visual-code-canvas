@@ -4,8 +4,10 @@ import {
   ELEMENT_FAMILIES,
   TEXT_CAPABLE_ELEMENT_FAMILIES,
   elementFamilyForTag,
+  propertyAppliesToSelectionTarget,
   targetKindForProperty,
 } from "../public/selection-targets.js";
+import { TEXT_ENUM_TAILWIND_TOKENS } from "../public/text-style-utilities.js";
 
 export const PROPERTY_PROTOCOL_VERSION = 5;
 
@@ -174,7 +176,11 @@ export const BoundaryEvidenceSchema = z.object({
     z.object({ sourcePath: z.string().min(1), sourceKind: z.string().min(1) }),
   ),
   ownershipEvidence: boundaryEvidenceItemSchema(
-    z.object({ sourcePath: z.string().min(1), projectOwned: z.literal(true) }),
+    z.object({
+      sourcePath: z.string().min(1),
+      projectOwned: z.literal(true),
+      ownerElementId: z.string().min(1),
+    }),
   ),
   adapterEvidence: boundaryEvidenceItemSchema(
     z.object({ adapterId: z.string().min(1), deterministic: z.literal(true) }),
@@ -353,6 +359,13 @@ const TEXT_ALIGN_VALUES = new Map([
   ["right", "right"], ["end", "end"], ["justify", "justify"],
 ]);
 
+const TEXT_DECORATION_VALUES = new Map(Object.entries(TEXT_ENUM_TAILWIND_TOKENS.textDecoration));
+const TEXT_TRANSFORM_VALUES = new Map(Object.entries(TEXT_ENUM_TAILWIND_TOKENS.textTransform));
+const WHITE_SPACE_VALUES = new Map(
+  Object.entries(TEXT_ENUM_TAILWIND_TOKENS.whiteSpace)
+    .map(([value, token]) => [value, token.slice("whitespace-".length)]),
+);
+
 const ALIGN_ITEMS_VALUES = new Map([
   ["start", "start"], ["center", "center"], ["end", "end"],
   ["stretch", "stretch"], ["baseline", "baseline"],
@@ -379,6 +392,8 @@ function runtimeDefinition({
   allowNegative = false,
   allowFractional = false,
   tokenSuffixes = [],
+  bareTokens = false,
+  inheritance = group === "typography" ? "computed-on-target" : "none",
 }) {
   const control = kind === "enum" ? "select" : kind;
   const valueType = kind === "number" ? "number" : kind === "color" ? "color" : kind === "enum" ? "enum" : "string";
@@ -406,14 +421,19 @@ function runtimeDefinition({
     allowNegative,
     allowFractional,
     tokenSuffixes,
+    bareTokens,
     unit: kind === "number" ? "px" : "",
-    tokenPattern: new RegExp(`^${allowNegative ? "-?" : ""}${prefix}-(?:${tokenAlternatives})$`),
+    tokenPattern: new RegExp(
+      bareTokens
+        ? `^(?:${tokenAlternatives})$`
+        : `^${allowNegative ? "-?" : ""}${prefix}-(?:${tokenAlternatives})$`,
+    ),
     sourceAdapters: ["tailwind-static-class"],
     supportedContexts: ["base", "responsive-breakpoint"],
     allowedTargetKinds: [targetKind],
     allowedElementFamilies: targetKind === "text" ? TEXT_CAPABLE_ELEMENT_FAMILIES : ELEMENT_FAMILIES,
     ownership: targetKind === "text" ? "text-presentation-owner" : "self",
-    inheritance: group === "typography" ? "computed-on-target" : "none",
+    inheritance,
     fixtureWritable: true,
     liveWritable,
     maturity: liveWritable ? "live" : "fixture",
@@ -517,6 +537,9 @@ export const STYLE_DEFINITIONS = {
   letterSpacing: runtimeDefinition({ id: "typography.letter-spacing", property: "letterSpacing", label: "字间距", group: "typography", kind: "number", prefix: "tracking", values: LETTER_SPACING_VALUES, defaultValue: 0, liveWritable: true, min: -100, max: 100, step: 0.1, allowNegative: true, allowFractional: true, tokenSuffixes: RELATIVE_LETTER_SPACING_TOKENS }),
   color: runtimeDefinition({ id: "typography.color", property: "color", label: "文字颜色", group: "typography", kind: "color", prefix: "text", values: COLOR_VALUES, defaultValue: "#0f172a", liveWritable: true }),
   textAlign: runtimeDefinition({ id: "typography.text-align", property: "textAlign", label: "文字对齐", group: "typography", kind: "enum", prefix: "text", values: TEXT_ALIGN_VALUES, defaultValue: "start", liveWritable: true }),
+  textDecoration: runtimeDefinition({ id: "typography.text-decoration", property: "textDecoration", label: "文字装饰线", group: "typography", kind: "enum", prefix: "", values: TEXT_DECORATION_VALUES, defaultValue: "none", liveWritable: true, bareTokens: true, inheritance: "none" }),
+  textTransform: runtimeDefinition({ id: "typography.text-transform", property: "textTransform", label: "大小写", group: "typography", kind: "enum", prefix: "", values: TEXT_TRANSFORM_VALUES, defaultValue: "none", liveWritable: true, bareTokens: true }),
+  whiteSpace: runtimeDefinition({ id: "typography.white-space", property: "whiteSpace", label: "空白与换行", group: "typography", kind: "enum", prefix: "whitespace", values: WHITE_SPACE_VALUES, defaultValue: "normal", liveWritable: true }),
   left: runtimeDefinition({ id: "position.left", property: "left", label: "Left", group: "position", kind: "number", prefix: "left", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   right: runtimeDefinition({ id: "position.right", property: "right", label: "Right", group: "position", kind: "number", prefix: "right", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   top: runtimeDefinition({ id: "position.top", property: "top", label: "Top", group: "position", kind: "number", prefix: "top", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
@@ -558,6 +581,9 @@ const LIVE_PROPERTY_ORDER = [
   "letterSpacing",
   "color",
   "textAlign",
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
   "alignItems",
   "justifyContent",
 ];
@@ -636,7 +662,9 @@ export const STATIC_TAILWIND_ADAPTER = {
   readToken(definition, token) {
     const negative = Boolean(definition.allowNegative && token.startsWith("-"));
     const normalizedToken = negative ? token.slice(1) : token;
-    const suffix = normalizedToken.slice(definition.prefix.length + 1);
+    const suffix = definition.bareTokens
+      ? normalizedToken
+      : normalizedToken.slice(definition.prefix.length + 1);
     for (const [value, candidate] of definition.values) {
       if (candidate === suffix) return negative ? -Number(value) : value;
     }
@@ -667,7 +695,9 @@ export const STATIC_TAILWIND_ADAPTER = {
     if (!definition.values.has(normalized)) {
       throw new Error(`${definition.label} only supports: ${[...definition.values.keys()].join(", ")}${definition.unit}`);
     }
-    return `${definition.prefix}-${definition.values.get(normalized)}`;
+    return definition.bareTokens
+      ? definition.values.get(normalized)
+      : `${definition.prefix}-${definition.values.get(normalized)}`;
   },
 };
 
@@ -884,7 +914,7 @@ export function createDirectBoundaryDecision({
       },
       propertyEvidence: { property, definitionId },
       provenanceEvidence: { sourcePath, sourceKind },
-      ownershipEvidence: { sourcePath, projectOwned: true },
+      ownershipEvidence: { sourcePath, projectOwned: true, ownerElementId: elementId },
       adapterEvidence: { adapterId: sourceAdapter, deterministic: true },
       contextEvidence: {
         breakpoint: context?.breakpoint,
@@ -1081,6 +1111,160 @@ function supportStatusForResult(result) {
   return "unsupported";
 }
 
+function coverageSelectionTargets(element) {
+  const elementTarget = element.selectionTargets?.element || {
+    targetId: element.id,
+    kind: "element",
+    family: elementFamilyFor(element),
+    ownerElementId: element.id,
+    presentationOwnerElementId: element.id,
+  };
+  const textTargets = Array.isArray(element.selectionTargets?.texts)
+    ? element.selectionTargets.texts
+    : element.selectionTargets?.text
+      ? [element.selectionTargets.text]
+      : [];
+  return [elementTarget, ...textTargets];
+}
+
+export function buildInspectorIntegrityReport({
+  elements,
+  definitions = PROPERTY_REGISTRY,
+} = {}) {
+  const counters = {
+    wrongPropertyDisplayCount: 0,
+    wrongOwnerCount: 0,
+    crossTargetPreviewCount: 0,
+    wrongGlobalPropagationCount: 0,
+  };
+  const samples = Object.fromEntries(
+    Object.keys(counters).map((counter) => [counter, []]),
+  );
+  const record = (counter, detail) => {
+    counters[counter] += 1;
+    if (samples[counter].length < 10) samples[counter].push(detail);
+  };
+  let checkedFieldCount = 0;
+  let checkedDecisionCount = 0;
+  let checkedContextOwnerCount = 0;
+  let ownerEvidenceMissingCount = 0;
+  let requiredOwnerEvidenceMissingCount = 0;
+
+  for (const element of elements || []) {
+    const targets = coverageSelectionTargets(element);
+    for (const [property, resolved] of Object.entries(element.properties || {})) {
+      if (!resolved) continue;
+      const definition = definitions[property];
+      if (!definition) continue;
+      const applicableTargetKinds = new Set();
+      for (const target of targets) {
+        if (!propertyAppliesToSelectionTarget(definition, target.kind, target.family)) continue;
+        checkedFieldCount += 1;
+        applicableTargetKinds.add(target.kind);
+        if (target.kind !== targetKindForProperty(property)) {
+          record("wrongPropertyDisplayCount", {
+            elementId: element.id,
+            property,
+            targetId: target.targetId,
+            targetKind: target.kind,
+            expectedTargetKind: targetKindForProperty(property),
+          });
+        }
+
+        const decision = element.propertyBoundaryDecisions?.[property] || null;
+        const authoredOwner = element.propertyOwners?.[property] || null;
+        const decisionOwnerElementId = decision?.result === "DIRECT"
+          ? decision.evidence?.ownershipEvidence?.details?.ownerElementId || null
+          : null;
+        const expectedOwnerElementId = target.kind === "text"
+          ? target.presentationOwnerElementId
+          : target.ownerElementId;
+        if (!authoredOwner?.ownerElementId && !decisionOwnerElementId) {
+          ownerEvidenceMissingCount += 1;
+          if (decision?.result === "DIRECT") requiredOwnerEvidenceMissingCount += 1;
+        } else {
+          const ownerCandidates = [
+            authoredOwner?.ownerElementId
+              ? { kind: authoredOwner.kind || "authored-property", ownerElementId: authoredOwner.ownerElementId }
+              : null,
+            decisionOwnerElementId
+              ? { kind: "boundary-decision", ownerElementId: decisionOwnerElementId }
+              : null,
+          ].filter(Boolean);
+          for (const owner of ownerCandidates) {
+            if (owner.ownerElementId === expectedOwnerElementId) continue;
+            record("wrongOwnerCount", {
+              elementId: element.id,
+              sourcePath: element.sourcePath || null,
+              property,
+              targetId: target.targetId,
+              targetKind: target.kind,
+              expectedOwnerElementId,
+              actualOwnerElementId: owner.ownerElementId,
+              ownerKind: owner.kind,
+            });
+          }
+        }
+      }
+      if (applicableTargetKinds.size > 1) {
+        record("crossTargetPreviewCount", {
+          elementId: element.id,
+          property,
+          targetKinds: [...applicableTargetKinds].sort(),
+        });
+      }
+
+      const decision = element.propertyBoundaryDecisions?.[property];
+      if (decision?.result !== "DIRECT") continue;
+      checkedDecisionCount += 1;
+      const contextEvidence = decision.evidence?.contextEvidence;
+      if (
+        contextEvidence?.status !== "proven"
+        || contextEvidence.details?.scope !== "instance"
+      ) {
+        record("wrongGlobalPropagationCount", {
+          elementId: element.id,
+          property,
+          contextEvidence: contextEvidence || null,
+        });
+      }
+    }
+    for (const [property, owner] of Object.entries(element.layoutPropertyOwners || {})) {
+      checkedContextOwnerCount += 1;
+      if (
+        owner?.kind === "parent-layout"
+        && owner.ownerElementId
+        && owner.ownerElementId === element.parentId
+      ) continue;
+      record("wrongOwnerCount", {
+        elementId: element.id,
+        sourcePath: element.sourcePath || null,
+        property,
+        targetId: element.selectionTargets?.element?.targetId || element.id,
+        targetKind: "element",
+        expectedOwnerElementId: element.parentId || null,
+        actualOwnerElementId: owner?.ownerElementId || null,
+        ownerKind: owner?.kind || null,
+        context: "parent-layout",
+      });
+    }
+  }
+
+  return {
+    protocol: "InspectorIntegrity/v1",
+    counters,
+    samples,
+    checkedFieldCount,
+    checkedDecisionCount,
+    checkedContextOwnerCount,
+    ownerEvidenceMissingCount,
+    requiredOwnerEvidenceMissingCount,
+    gatePassed: Object.values(counters).every((count) => count === 0)
+      && requiredOwnerEvidenceMissingCount === 0,
+    evidenceScope: "property-registry-model-projection",
+  };
+}
+
 export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
   const properties = Object.fromEntries(Object.entries(PROPERTY_REGISTRY).map(([property, definition]) => {
     let readableElementCount = 0;
@@ -1223,6 +1407,7 @@ export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
         right.status,
       ].join("|"))),
     },
+    inspectorIntegrity: buildInspectorIntegrityReport({ elements }),
     liveEditableProperties: LIVE_EDITABLE_PROPERTIES,
     fixtureOnlyProperties: Object.values(PROPERTY_REGISTRY)
       .filter((definition) => definition.fixtureWritable && !definition.liveWritable)

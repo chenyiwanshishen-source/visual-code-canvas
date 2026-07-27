@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 
@@ -7,11 +7,13 @@ import {
   startVisualCodeCanvasBrowser,
 } from "../browser/server.mjs";
 import { buildDevCommand } from "../browser/lib/project-runtime.mjs";
+import { nextReactAdapter } from "../browser/lib/technology-adapters.mjs";
 import {
   bridgeSource,
   runtimeInstancePathMatches,
   runtimeTextRangesFromChildNodes,
 } from "../browser/lib/live-instrumentation.mjs";
+import { createStylePreviewSessionController } from "../browser/lib/runtime-selection.mjs";
 import {
   geometryGapPairs,
   geometryModifierState,
@@ -19,7 +21,11 @@ import {
 } from "../browser/lib/canvas-geometry-runtime.mjs";
 import { discoverNextAppPages } from "../browser/lib/route-discovery.mjs";
 import { normalizeCssColorToHex } from "../browser/public/color-utils.js";
-import { targetKindForProperty } from "../browser/public/selection-targets.js";
+import {
+  PREVIEW_STYLE_PROPERTY_NAMES,
+  rebaseTextSelectionTarget,
+  targetKindForProperty,
+} from "../browser/public/selection-targets.js";
 import {
   instrumentLiveSource,
   parseLiveSourceModel,
@@ -63,6 +69,12 @@ if (
   || !generatedBridgeSource.includes("backgroundColor: normalizeCssColorToHex(computed.backgroundColor)")
   || !generatedBridgeSource.includes("color: normalizeCssColorToHex(computed.color)")
   || !generatedBridgeSource.includes('event.data?.type === "vcc:commit-style-preview"')
+  || !generatedBridgeSource.includes('event.data?.type === "vcc:cancel-style-preview"')
+  || !generatedBridgeSource.includes("createStylePreviewSessionController")
+  || !generatedBridgeSource.includes("stylePreviewSessions.owns")
+  || !generatedBridgeSource.includes("stylePreviewSessions.settle")
+  || !generatedBridgeSource.includes("stylePreviewSessions.cancel")
+  || !generatedBridgeSource.includes("previewSessionId")
   || !generatedBridgeSource.includes("element.classList.contains(expectedToken)")
   || !generatedBridgeSource.includes("runtimeProperties(element)[property]")
   || !generatedBridgeSource.includes('post("vcc:style-preview-settled"')
@@ -70,6 +82,21 @@ if (
   || !generatedBridgeSource.includes("function runtimeTextRangeAtPoint(element, clientX, clientY)")
   || !generatedBridgeSource.includes("runtimeTextRanges: instance.runtimeTextRanges")
   || !generatedBridgeSource.includes("runtimeTextRange: runtimeTextRangeAtPoint")
+  || !generatedBridgeSource.includes("function runtimeReadOnlySources(element, targetKind)")
+  || !generatedBridgeSource.includes("typography: textTarget")
+  || !generatedBridgeSource.includes("accessibleName: textTarget ? null : accessibleNameSource(element)")
+  || !generatedBridgeSource.includes("function typographyEvidence(element)")
+  || !generatedBridgeSource.includes("function typographySource(element, field, property, sourceEvidence, computedField = field)")
+  || !generatedBridgeSource.includes('property.startsWith("font-") || property === "line-height"')
+  || !generatedBridgeSource.includes("textDecoration: computed.textDecorationLine")
+  || !generatedBridgeSource.includes("textTransform: computed.textTransform")
+  || !generatedBridgeSource.includes("whiteSpace: computed.whiteSpace")
+  || !generatedBridgeSource.includes('"propagated-from-ancestor"')
+  || !generatedBridgeSource.includes('property === "textDecoration" ? "textDecorationLine" : property')
+  || !generatedBridgeSource.includes("if (actualValue == null) return false")
+  || !generatedBridgeSource.includes("function accessibleNameSource(element)")
+  || !generatedBridgeSource.includes('post("vcc:selection-readonly-sources"')
+  || !generatedBridgeSource.includes('["element", "text"].includes(selectedSelectionTarget?.targetKind)')
   || !generatedBridgeSource.includes("function textRangeRect(element, identity)")
   || !generatedBridgeSource.includes('targetKind: selectionTarget?.targetKind || "element"')
   || !generatedBridgeSource.includes("vccGeometryHandle")
@@ -79,6 +106,19 @@ if (
   || generatedBridgeSource.includes("element.dataset.vccLiveSelected")
 ) {
   throw new Error("The generated live Bridge must preserve CSS color normalization, runtime TextTarget ranges and HMR-confirmed Preview settlement.");
+}
+const readOnlySourcePayload = generatedBridgeSource.match(
+  /post\("vcc:selection-readonly-sources", \{[\s\S]*?sources: runtimeReadOnlySources\(element, selectedSelectionTarget\.targetKind\),[\s\S]*?\}\);/,
+)?.[0] || "";
+if (
+  !readOnlySourcePayload
+  || !readOnlySourcePayload.includes("elementId: selectedId")
+  || !readOnlySourcePayload.includes("runtimeId: runtimeId(element)")
+  || !readOnlySourcePayload.includes("targetId: selectedSelectionTarget.targetId")
+  || !readOnlySourcePayload.includes("targetKind: selectedSelectionTarget.targetKind")
+  || /selectorText|styleSheets|outerHTML|innerHTML|className|textContent/.test(readOnlySourcePayload)
+) {
+  throw new Error("TextTarget read-only source payload must stay lazy, serializable, selection-scoped, and free of DOM/style source snapshots.");
 }
 if (
   !generatedBridgeSource.includes("function startGeometryObservers()")
@@ -120,6 +160,193 @@ if (
   || runtimeTextRanges[1].directTextIndex !== 1
 ) {
   throw new Error(`Runtime text ranges must preserve direct text identity and raw DOM offsets: ${JSON.stringify(runtimeTextRanges)}`);
+}
+
+const stylePreviewSessions = createStylePreviewSessionController();
+const previewInstances = [
+  {
+    runtimeId: "frame:old-target",
+    runtimePath: [{ elementId: "row", instanceIndex: 0, instanceCount: 2 }],
+    style: { paddingTop: "" },
+  },
+  {
+    runtimeId: "frame:sibling",
+    runtimePath: [{ elementId: "row", instanceIndex: 1, instanceCount: 2 }],
+    style: { paddingTop: "12px" },
+  },
+  {
+    runtimeId: "frame:new-target",
+    runtimePath: [{ elementId: "other", instanceIndex: 0, instanceCount: 1 }],
+    style: { paddingTop: "20px" },
+  },
+];
+const previewMessageTargets = (message) => previewInstances.filter((instance) => (
+  instance.runtimeId === message.runtimeId
+  || runtimeInstancePathMatches(instance.runtimePath, message.runtimePath)
+));
+const dispatchStylePreviewMessage = (message, { hmrConfirmed = false } = {}) => {
+  const targets = previewMessageTargets(message);
+  if (message.type === "vcc:preview-style") {
+    targets.forEach((element) => stylePreviewSessions.begin(
+      element,
+      message.property,
+      message.previewSessionId,
+      message.value,
+    ));
+  }
+  if (message.type === "vcc:cancel-style-preview" || (
+    message.type === "vcc:commit-style-preview" && hmrConfirmed
+  )) {
+    targets.forEach((element) => (
+      message.type === "vcc:cancel-style-preview"
+        ? stylePreviewSessions.cancel(element, message.property, message.previewSessionId)
+        : stylePreviewSessions.settle(element, message.property, message.previewSessionId)
+    ));
+  }
+};
+const frozenOldPreview = {
+  elementId: "row",
+  runtimeId: "frame:old-target",
+  runtimePath: previewInstances[0].runtimePath,
+  property: "paddingTop",
+  previewSessionId: "preview-old-success",
+};
+dispatchStylePreviewMessage({
+  ...frozenOldPreview,
+  type: "vcc:preview-style",
+  value: "32px",
+});
+dispatchStylePreviewMessage({
+  ...frozenOldPreview,
+  type: "vcc:commit-style-preview",
+}, { hmrConfirmed: true });
+if (
+  previewInstances[0].style.paddingTop !== ""
+  || previewInstances[1].style.paddingTop !== "12px"
+  || previewInstances[2].style.paddingTop !== "20px"
+) {
+  throw new Error("A frozen successful Preview settlement must clear only the original runtime instance after selection changes.");
+}
+const frozenFailedPreview = {
+  ...frozenOldPreview,
+  previewSessionId: "preview-old-failure",
+};
+dispatchStylePreviewMessage({
+  ...frozenFailedPreview,
+  type: "vcc:preview-style",
+  value: "40px",
+});
+dispatchStylePreviewMessage({
+  type: "vcc:preview-style",
+  elementId: "other",
+  runtimeId: "frame:new-target",
+  runtimePath: previewInstances[2].runtimePath,
+  property: "paddingTop",
+  previewSessionId: "preview-new-target",
+  value: "56px",
+});
+dispatchStylePreviewMessage({
+  ...frozenFailedPreview,
+  type: "vcc:cancel-style-preview",
+});
+if (
+  previewInstances[0].style.paddingTop !== ""
+  || previewInstances[1].style.paddingTop !== "12px"
+  || previewInstances[2].style.paddingTop !== "56px"
+) {
+  throw new Error("A frozen failed Preview cancel must clear only the original runtime instance and preserve the new target and sibling.");
+}
+const requiredPreviewStyleProperties = [
+  "padding",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "marginTop",
+  "marginRight",
+  "marginBottom",
+  "marginLeft",
+  "borderRadius",
+  "gap",
+  "rowGap",
+  "columnGap",
+  "backgroundColor",
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "color",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
+  "alignItems",
+  "justifyContent",
+];
+if (
+  PREVIEW_STYLE_PROPERTY_NAMES.length !== requiredPreviewStyleProperties.length
+  || requiredPreviewStyleProperties.some((property) => (
+    !PREVIEW_STYLE_PROPERTY_NAMES.includes(property)
+  ))
+) {
+  throw new Error(`Fixture and Live Preview must share the complete property contract: ${JSON.stringify(PREVIEW_STYLE_PROPERTY_NAMES)}`);
+}
+const fixturePreviewSessions = createStylePreviewSessionController();
+const fixtureCard = { style: { borderRadius: "8px" } };
+const fixtureSibling = { style: { borderRadius: "6px" } };
+fixturePreviewSessions.begin(fixtureCard, "borderRadius", "fixture-session-a", "12px");
+if (
+  fixtureCard.style.borderRadius !== "12px"
+  || fixtureSibling.style.borderRadius !== "6px"
+) {
+  throw new Error("Fixture borderRadius Preview must visibly change only the selected instance inline style.");
+}
+if (!fixturePreviewSessions.adopt(
+  fixtureCard,
+  "borderRadius",
+  "fixture-session-a",
+  "12px",
+)) {
+  throw new Error("Fixture source synchronization must adopt the committed Preview session.");
+}
+fixturePreviewSessions.begin(fixtureCard, "borderRadius", "fixture-session-b", "16px");
+fixturePreviewSessions.cancel(fixtureCard, "borderRadius", "fixture-session-b");
+if (
+  fixtureCard.style.borderRadius !== "12px"
+  || fixtureSibling.style.borderRadius !== "6px"
+) {
+  throw new Error("Fixture Commit 8→12, Preview 16, then cancel must restore 12 without changing the sibling.");
+}
+const decoratedText = {
+  style: {
+    textDecoration: "underline wavy rgb(255, 0, 0) 2px",
+    textDecorationLine: "underline",
+  },
+};
+fixturePreviewSessions.begin(
+  decoratedText,
+  "textDecoration",
+  "fixture-decoration-line",
+  "line-through",
+  "textDecorationLine",
+);
+if (
+  decoratedText.style.textDecorationLine !== "line-through"
+  || decoratedText.style.textDecoration !== "underline wavy rgb(255, 0, 0) 2px"
+) {
+  throw new Error("Text-decoration Preview must update only textDecorationLine without resetting style, color, or thickness.");
+}
+fixturePreviewSessions.cancel(
+  decoratedText,
+  "textDecoration",
+  "fixture-decoration-line",
+);
+if (
+  decoratedText.style.textDecorationLine !== "underline"
+  || decoratedText.style.textDecoration !== "underline wavy rgb(255, 0, 0) 2px"
+) {
+  throw new Error("Text-decoration cancel must restore only the line baseline.");
 }
 if (
   geometryRectDelta(
@@ -174,6 +401,15 @@ if (
 ) {
   throw new Error("The browser server must serve the SelectionTarget module imported by app.js.");
 }
+const textStyleUtilityResponse = await fetch(new URL("/text-style-utilities.js", runtime.url));
+const textStyleUtilitySource = await textStyleUtilityResponse.text();
+if (
+  !textStyleUtilityResponse.ok
+  || !textStyleUtilitySource.includes("TEXT_ENUM_TAILWIND_TOKENS")
+  || !textStyleUtilitySource.includes("staticClosedRangeTextStyleRestore")
+) {
+  throw new Error("The browser server must serve the shared exact text-style utility contract.");
+}
 
 const routeDiscoveryRoot = resolve(root, "route-discovery");
 await Promise.all([
@@ -202,7 +438,7 @@ const instrumentedNextCommand = buildDevCommand(
   { id: "npm", command: "npm" },
   { id: "next", label: "Next.js", version: "^16.2.9" },
   3000,
-  { instrumented: true },
+  { instrumented: true, adapter: nextReactAdapter },
 );
 if (!instrumentedNextCommand.args.includes("--webpack")) {
   throw new Error("Instrumented Next.js 16 runtime must opt out of Turbopack for the shadow workspace.");
@@ -212,7 +448,7 @@ const instrumentedNext14Command = buildDevCommand(
   { id: "yarn", command: "yarn" },
   { id: "next", label: "Next.js", version: "14.2.3" },
   3001,
-  { instrumented: true },
+  { instrumented: true, adapter: nextReactAdapter },
 );
 if (instrumentedNext14Command.args.includes("--webpack")) {
   throw new Error("Next.js 14 already uses Webpack and must not receive the unsupported --webpack flag.");
@@ -228,9 +464,12 @@ async function json(path, options, expectedStatus = 200) {
     const stateResponse = await fetch(new URL("/api/state", runtime.url));
     const state = await stateResponse.json();
     const withSelectionTarget = (update) => {
-      if (update.selectionTarget || targetKindForProperty(update.property) !== "text") return update;
+      if (update.selectionTarget) return update;
       const element = state.model?.elements?.find((candidate) => candidate.id === update.elementId);
-      const target = element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null;
+      const targetKind = targetKindForProperty(update.property);
+      const target = targetKind === "text"
+        ? element?.selectionTargets?.texts?.[0] || element?.selectionTargets?.text || null
+        : element?.selectionTargets?.element || null;
       if (!target) return update;
       const runtimeText = target.text ?? "runtime-probe";
       return {
@@ -243,15 +482,18 @@ async function json(path, options, expectedStatus = 200) {
           ownerElementId: target.ownerElementId,
           presentationOwnerElementId: target.presentationOwnerElementId,
           sourceRange: target.sourceRange,
-          directTextIndex: target.directTextIndex,
-          runtimeTextRange: {
-            runtimeTextId: `probe:${target.targetId}`,
+          ...(targetKind === "text" ? {
             directTextIndex: target.directTextIndex,
-            textNodeIndex: target.directTextIndex,
-            startOffset: 0,
-            endOffset: Math.max(1, runtimeText.length),
-            text: runtimeText,
-          },
+            sourceText: target.text ?? null,
+            runtimeTextRange: {
+              runtimeTextId: `probe:${target.targetId}`,
+              directTextIndex: target.directTextIndex,
+              textNodeIndex: target.directTextIndex,
+              startOffset: 0,
+              endOffset: Math.max(1, runtimeText.length),
+              text: runtimeText,
+            },
+          } : {}),
         },
       };
     };
@@ -903,6 +1145,9 @@ if (
     "letterSpacing",
     "color",
     "textAlign",
+    "textDecoration",
+    "textTransform",
+    "whiteSpace",
     "alignItems",
     "justifyContent",
   ])
@@ -947,7 +1192,7 @@ if (
 }
 
 const typographyModel = parseLiveSourceModel(`export function Typography() {
-  return <p className="font-sans font-medium leading-tight tracking-wide text-center">Typography</p>;
+  return <p className="font-sans font-medium leading-tight tracking-wide text-center underline uppercase whitespace-pre-wrap md:line-through md:lowercase md:whitespace-nowrap">Typography</p>;
 }`, { relativePath: "src/Typography.tsx" });
 const typographyElement = typographyModel.elements[0];
 if (
@@ -956,9 +1201,13 @@ if (
   || typographyElement?.properties?.lineHeight?.scopes?.base?.rawToken !== "leading-tight"
   || typographyElement?.properties?.letterSpacing?.scopes?.base?.rawToken !== "tracking-wide"
   || typographyElement?.properties?.textAlign?.scopes?.base?.value !== "center"
-  || !["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign"].every((property) => typographyElement?.editableProperties?.includes(property))
+  || typographyElement?.properties?.textDecoration?.scopes?.base?.value !== "underline"
+  || typographyElement?.properties?.textDecoration?.scopes?.md?.value !== "line-through"
+  || typographyElement?.properties?.textTransform?.scopes?.base?.value !== "uppercase"
+  || typographyElement?.properties?.whiteSpace?.scopes?.base?.value !== "pre-wrap"
+  || !["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign", "textDecoration", "textTransform", "whiteSpace"].every((property) => typographyElement?.editableProperties?.includes(property))
 ) {
-  throw new Error("Font family, weight, line-height, letter-spacing, and text alignment tokens were not exposed safely.");
+  throw new Error("Typography and exact text enum tokens were not exposed safely.");
 }
 
 const unresolvedForegroundModel = parseLiveSourceModel(`export function CurrentColorIcon() {
@@ -983,6 +1232,33 @@ if (!["fontFamily", "fontWeight", "lineHeight", "letterSpacing"].every((property
   && unsupportedTypographyElement?.propertyBoundaryDecisions?.[property]?.result === "UNSUPPORTED"
 ))) {
   throw new Error("Unsupported typography units and CSS variables must remain outside deterministic writeback.");
+}
+
+const textEnumConflictSource = `export function TextEnumConflict() {
+  return <p className="underline overline [text-transform:uppercase] whitespace-normal whitespace-nowrap">Conflict</p>;
+}`;
+const textEnumConflictElement = parseLiveSourceModel(textEnumConflictSource, {
+  relativePath: "src/TextEnumConflict.tsx",
+}).elements[0];
+let textEnumConflictRejected = false;
+try {
+  updateLiveStyleSource(textEnumConflictSource, {
+    elementId: textEnumConflictElement.id,
+    property: "textDecoration",
+    value: "line-through",
+    relativePath: "src/TextEnumConflict.tsx",
+  });
+} catch (error) {
+  textEnumConflictRejected = error?.code === "BOUNDARY_UNSUPPORTED";
+}
+if (
+  !textEnumConflictRejected
+  || !["textDecoration", "textTransform", "whiteSpace"].every((property) => (
+    !textEnumConflictElement.editableProperties.includes(property)
+    && textEnumConflictElement.propertyBoundaryDecisions[property]?.result === "UNSUPPORTED"
+  ))
+) {
+  throw new Error("Conflicting exact and arbitrary text enum utilities must reject deterministic writeback.");
 }
 
 const spacingBoundarySource = `export function SpacingBoundary() {
@@ -1080,6 +1356,11 @@ try {
     || !pageHtml.includes('data-interaction-mode="edit"')
     || !pageHtml.includes('id="routeBackButton"')
     || !pageHtml.includes('id="routeForwardButton"')
+    || !pageHtml.includes('id="readOnlySourceSection"')
+    || !pageHtml.includes('data-testid="selection-readonly-sources"')
+    || !pageHtml.includes('id="readOnlySourceTitle"')
+    || !pageHtml.includes('id="readOnlySourceList"')
+    || !pageHtml.includes("不会写入代码")
   ) {
     throw new Error("Interaction/edit mode or the source-layer navigation surfaces were not bundled.");
   }
@@ -1098,6 +1379,30 @@ try {
   const colorUtilsScript = await fetch(new URL("/color-utils.js", runtime.url));
   const colorUtilsSource = await colorUtilsScript.text();
   const restoreLayoutSource = appSource.match(/function restoreLayout[\s\S]*?function updateHistoryButtons/)?.[0] || "";
+  const readOnlySourceRenderer = appSource.match(
+    /function renderReadOnlySources\(\) \{[\s\S]*?\n\}\n\nfunction renderInspector/,
+  )?.[0] || "";
+  const propertyCommitContextSource = appSource.match(
+    /function cloneSelectionForCommit\(selection\) \{[\s\S]*?\n\}\n\nfunction selectionLayerNodes/,
+  )?.[0] || "";
+  const applyPropertySource = appSource.match(
+    /async function applyProperty\(property, value,[\s\S]*?\n\}\n\nasync function applyAlignment/,
+  )?.[0] || "";
+  const undoRedoSource = appSource.match(
+    /async function undo\(\) \{[\s\S]*?\n\}\n\nfunction handleActionError/,
+  )?.[0] || "";
+  const loadServerStateSource = appSource.match(
+    /async function loadServerState\([\s\S]*?\n\}\n\nfunction bindCanvasPanAndZoom/,
+  )?.[0] || "";
+  const handleFrameMessageSource = appSource.match(
+    /function handleFrameMessage\(event\) \{[\s\S]*?\n\}\n\nfunction elementForSelection/,
+  )?.[0] || "";
+  const elementReadOnlySourceBranch = readOnlySourceRenderer.match(
+    /if \(!textSelected\) \{[\s\S]*?\n    return;\n  \}/,
+  )?.[0] || "";
+  const textReadOnlySourceBranch = elementReadOnlySourceBranch
+    ? readOnlySourceRenderer.slice(readOnlySourceRenderer.indexOf(elementReadOnlySourceBranch) + elementReadOnlySourceBranch.length)
+    : "";
   const propertyBlurCommitBindings = appSource.match(/input\.addEventListener\("blur", commit\);/g) || [];
   if (
     !appScript.ok
@@ -1171,7 +1476,7 @@ try {
     || !appSource.includes("const frameValue = cssValue && responsiveScopeAffectsFrame")
     || !appSource.includes("在 ${range.end.label} 恢复原值")
     || !appSource.includes("updates: plan.updates.map")
-    || !appSource.includes("scopeValue: renderedScope")
+    || !appSource.includes("const frozenScopeValue = context.scopeValue || AUTO_BREAKPOINT_SCOPE")
     || !appSource.includes("const propertyWidth = breakpointPreviewWidth(elements.breakpointScope.value)")
     || !appSource.includes("renderInspector({ resetBreakpoint: frameChanged && Boolean(canvas.selection) })")
     || !appSource.includes("function frameBreakpointBuffer(width)")
@@ -1182,37 +1487,55 @@ try {
     || !appSource.includes("function runtimePathIdentityMatches(candidatePath, desiredPath)")
     || !appSource.includes("function restoreSelectionToFrame(frameId)")
     || !appSource.includes("runtimeTextRange: selection?.targetKind === \"text\"")
+    || !appSource.includes('data.type === "vcc:selection-readonly-sources"')
+    || !appSource.includes("readonlySourceMessageMatchesSelection(selection, data)")
+    || !appSource.includes("selection.runtimeReadOnlySources = normalizeReadOnlySources(data.sources)")
+    || !appSource.includes("commitContext: renderedCommitContext")
     || !appSource.includes("data-frame-activate")
     || !appSource.includes("data-runtime-text-index")
     || appSource.includes("refreshFrames([entry.frame.id]);")
     || !appSource.includes("function reconcileCanvasLayout()")
     || !appSource.includes("function syncFramePreviews(")
-    || !appSource.includes("function previewTextInFrames(elementId, value)")
-    || !appSource.includes("instanceIndex: canvas.selection?.elementId === elementId")
+    || !appSource.includes("stylePreviewAdoptions")
+    || !appSource.includes("previewSessionId: context.previewSessionId")
+    || !appSource.includes("function previewTextInFrames(elementId, value, commitContext = null)")
+    || !appSource.includes("function previewRuntimeIdentity(elementId, commitContext = null)")
+    || !appSource.includes("instanceIndex: identity.instanceIndex")
     || !appSource.includes("runtimeValue: selection?.runtimeValue")
     || !appSource.includes("function sameSelectionIdentity(left, right = canvas.selection)")
     || !appSource.includes("selectionStillCurrent")
-    || !appSource.includes("function previewHrefInFrames(elementId, value)")
-    || !appSource.includes("function previewTargetInFrames(elementId, value)")
+    || !appSource.includes("function previewHrefInFrames(elementId, value, commitContext = null)")
+    || !appSource.includes("function previewTargetInFrames(elementId, value, commitContext = null)")
     || !appSource.includes('type: "vcc:preview-text"')
     || !appSource.includes('type: "vcc:preview-href"')
     || !appSource.includes('type: "vcc:preview-target"')
     || !appSource.includes("compactLayerText(canvas.selection.runtimeValue)")
-    || !appSource.includes('input.addEventListener("input", () => previewPropertyInFrames')
+    || !appSource.includes('input.addEventListener("input", () => previewPropertyInFrames(')
     || !appSource.includes("function setGeometryPropertyInSelection(property)")
     || !appSource.includes('import { normalizeCssColorToHex } from "./color-utils.js";')
     || !appSource.includes("function normalizeColorInput(value)")
     || !appSource.includes("normalizeCssColorToHex(value) || normalizeHexInput(value)")
     || !appSource.includes("const colorValue = normalizeColorInput(value) || value")
-    || !appSource.includes('"fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "textAlign", "alignItems"')
+    || !appSource.includes("const PREVIEW_STYLE_PROPERTIES = new Set(PREVIEW_STYLE_PROPERTY_NAMES)")
     || !appSource.includes('fontFamily: value("fontFamily") || ""')
     || !appSource.includes('textAlign: value("textAlign") || ""')
+    || !appSource.includes('textDecorationLine: value("textDecoration") || ""')
+    || !appSource.includes('textTransform: value("textTransform") || ""')
+    || !appSource.includes('whiteSpace: value("whiteSpace") || ""')
+    || !appSource.includes("runtimeTextStyleSourceBlocksWrite(")
+    || !appSource.includes("readonlySourceMessageMatchesSelection(selection, data)")
+    || !appSource.includes("refreshRuntimeGuardedPropertyInputs()")
+    || !appSource.includes('runtimeSource?.origin === "browser-default"')
+    || !appSource.includes("staticClosedRangeTextStyleRestore({")
     || !appSource.includes("function cancelPropertyPreviewInFrames(")
-    || !appSource.includes('PREVIEW_STYLE_PROPERTIES.has(property) ? "" : committedValue')
+    || !appSource.includes('type: "vcc:cancel-style-preview"')
+    || !appSource.includes("previewSessionId: identity.previewSessionId")
     || !appSource.includes('color: value("color") || ""')
     || !appSource.includes('type: "vcc:commit-style-preview"')
     || !appSource.includes("effectivePropertyResolution(element, property, frame.width)?.value")
     || !appSource.includes("result.change.afterToken")
+    || appSource.includes("result?.selectionStillCurrent && PREVIEW_STYLE_PROPERTIES.has")
+    || !appSource.includes("renderedCommitContext,")
     || appSource.includes("}, 180);")
     || !appSource.includes('type: "vcc:set-geometry-property"')
     || !appSource.includes("selectionTarget: canvas.selection?.frameId === frame.id ? selectionTarget : null")
@@ -1226,6 +1549,81 @@ try {
   ) {
     throw new Error("Canvas interaction recovery, default frames, close behavior, or live-project UI was not bundled.");
   }
+  const vanillaFrameMessageGuard = handleFrameMessageSource.indexOf(
+    "if (isVanillaWebProject()) return;",
+  );
+  const frameMessagePayloadRead = handleFrameMessageSource.indexOf("const payload = event.data;");
+  if (
+    !handleFrameMessageSource
+    || vanillaFrameMessageGuard < 0
+    || frameMessagePayloadRead < 0
+    || vanillaFrameMessageGuard > frameMessagePayloadRead
+    || !handleFrameMessageSource.includes('data.type === "vcc:navigation"')
+    || !handleFrameMessageSource.includes('data.type === "vcc:style-preview-timeout"')
+    || !handleFrameMessageSource.includes('data.type === "vcc:canvas-wheel"')
+    || !handleFrameMessageSource.includes('data.type === "vcc:select"')
+  ) {
+    throw new Error(
+      "Vanilla Web must reject every iframe Bridge message before reading or dispatching vcc:select, navigation, canvas-wheel, or style-timeout payloads.",
+    );
+  }
+  if (
+    !readOnlySourceRenderer
+    || !readOnlySourceRenderer.includes("elements.readOnlySourceSection.hidden = !targetSelected")
+    || !readOnlySourceRenderer.includes("data-readonly-source-field=")
+    || !elementReadOnlySourceBranch.includes('data-readonly-source-field="accessibleName"')
+    || !elementReadOnlySourceBranch.includes("Accessible Name")
+    || !elementReadOnlySourceBranch.includes("ElementTarget 只读")
+    || !elementReadOnlySourceBranch.includes("当前无法证明可访问名称")
+    || !textReadOnlySourceBranch.includes("TextTarget 呈现 owner")
+    || textReadOnlySourceBranch.includes('data-readonly-source-field="accessibleName"')
+    || textReadOnlySourceBranch.includes("Accessible Name")
+    || /data-property=|property-input|applyProperty|previewPropertyInFrames|commit\(/.test(readOnlySourceRenderer)
+    || !appSource.includes('elements.propertyList.querySelectorAll(".property-input")')
+    || appSource.includes('elements.inspectorPanel.querySelectorAll(".property-input")')
+  ) {
+    throw new Error("TextTarget read-only sources must render in an isolated DOM region without property controls, Preview, or Commit bindings.");
+  }
+  if (
+    !propertyCommitContextSource
+    || !propertyCommitContextSource.includes("runtimeTextRange: normalizeRuntimeTextRange(selection.runtimeTextRange)")
+    || !propertyCommitContextSource.includes("runtimePath: normalizedRuntimePath(selection.runtimePath)")
+    || !propertyCommitContextSource.includes("cloneSelectionTargetForCommit")
+    || !propertyCommitContextSource.includes("selectionTargetPayload(frozenSelection)")
+    || !propertyCommitContextSource.includes('selectionTarget.targetKind === "text" && !selectionTarget.runtimeTextRange')
+    || !propertyCommitContextSource.includes("selectionIdentity: selectionIdentity(frozenSelection)")
+    || !propertyCommitContextSource.includes("previewSessionId:")
+    || !propertyCommitContextSource.includes("function sameSelectionExecutionIdentity(left, right)")
+    || !propertyCommitContextSource.includes("sameSelectionIdentity(selectionSnapshot)")
+    || !propertyCommitContextSource.includes("sameSelectionExecutionIdentity(selectionSnapshot, canvas.selection)")
+    || !propertyCommitContextSource.includes("a.runtimeId === b.runtimeId")
+    || !propertyCommitContextSource.includes("a.instanceIndex === b.instanceIndex")
+    || !propertyCommitContextSource.includes("a.instanceCount === b.instanceCount")
+    || !propertyCommitContextSource.includes("a.runtimePathKey === b.runtimePathKey")
+    || !propertyCommitContextSource.includes("leftRange?.runtimeTextId")
+    || !propertyCommitContextSource.includes("leftRange?.directTextIndex")
+    || !propertyCommitContextSource.includes("leftRange?.textNodeIndex")
+    || !propertyCommitContextSource.includes("leftRange?.startOffset")
+    || !propertyCommitContextSource.includes("leftRange?.endOffset")
+    || !propertyCommitContextSource.includes("rebaseTextSelectionTarget(canvas.selection, nextElement)")
+    || !propertyCommitContextSource.includes("function replaceCanvasServerState(nextServer")
+    || !applyPropertySource
+    || !applyPropertySource.includes("selectionTarget: context.selectionTarget")
+    || !applyPropertySource.includes("runtimeInstancePath: context.runtimeInstancePath")
+    || !applyPropertySource.includes("const serverReplacement = replaceCanvasServerState(next")
+    || !applyPropertySource.includes("const selectionStillCurrent = serverReplacement.selectionStillCurrent")
+    || !applyPropertySource.includes("stylePreviewAdoptions:")
+    || !applyPropertySource.includes("previewSessionId: context.previewSessionId")
+    || !undoRedoSource.includes("const selectionSnapshot = cloneSelectionForCommit(canvas.selection)")
+    || (undoRedoSource.match(/replaceCanvasServerState\(next, \{/g) || []).length !== 2
+    || !loadServerStateSource.includes("const selectionSnapshot = preserveLayout")
+    || !loadServerStateSource.includes("preserveSelection: preserveLayout")
+    || (appSource.match(/canvas\.server =/g) || []).length !== 1
+    || applyPropertySource.includes("selectionTarget: selectionTargetPayload(selection)")
+    || appSource.includes("__vccCommitContext")
+  ) {
+    throw new Error("Property controls must freeze SelectionTarget, owner, runtime text range, instance identity, and preview synchronization across blur selection races.");
+  }
   const colorPickerVendor = await fetch(new URL("/vendor/iro.min.js", runtime.url));
   const colorPickerVendorSource = await colorPickerVendor.text();
   if (!colorPickerVendor.ok || !colorPickerVendorSource.includes("ColorPicker")) {
@@ -1233,7 +1631,18 @@ try {
   }
 
   const initial = await json("/api/state");
-  if (initial.phase !== "M1-interaction" || initial.model.elements.length !== 7) {
+  const fixtureHealth = await json("/api/health");
+  if (
+    initial.phase !== "M1-interaction"
+    || initial.model.elements.length !== 7
+    || initial.adapterId !== null
+    || initial.adapterVersion !== null
+    || initial.runtimeKind !== null
+    || Object.keys(initial.capabilities || {}).length !== 0
+    || fixtureHealth.adapterId !== null
+    || fixtureHealth.runtimeKind !== null
+    || Object.keys(fixtureHealth.capabilities || {}).length !== 0
+  ) {
     throw new Error("AST source model did not expose the editable element tree.");
   }
   const fixtureCoverage = await json("/api/coverage");
@@ -1263,6 +1672,9 @@ try {
     || !titleElement?.properties.letterSpacing
     || titleElement?.properties.color?.scopes?.base?.value !== "#0f172a"
     || !titleElement?.properties.textAlign
+    || !titleElement?.properties.textDecoration
+    || !titleElement?.properties.textTransform
+    || !titleElement?.properties.whiteSpace
   ) {
     throw new Error("Static JSX text and typography properties were not exposed.");
   }
@@ -1307,6 +1719,27 @@ try {
     || !previewHtml.includes('event.code !== "Space"')
     || !previewHtml.includes("vcc:update-preview")
     || !previewHtml.includes("vcc:frame-tree")
+    || !previewHtml.includes("function fixtureRuntimeTextRanges(element)")
+    || !previewHtml.includes("runtimeTextRangesFromChildNodes(element.childNodes)")
+    || !previewHtml.includes("function fixtureRuntimePath(element)")
+    || !previewHtml.includes("runtimeTextRanges: textRanges")
+    || !previewHtml.includes("runtimePath: fixtureRuntimePath(element)")
+    || !previewHtml.includes("runtimeId: fixtureRuntimeId(element)")
+    || !previewHtml.includes("createStylePreviewSessionController")
+    || !previewHtml.includes("const fixturePreviewStyleProperties = new Set(")
+    || !previewHtml.includes('event.data.type === "vcc:cancel-style-preview"')
+    || !previewHtml.includes("stylePreviewSessions.cancel")
+    || !previewHtml.includes("stylePreviewSessions.adopt(")
+    || !previewHtml.includes("stylePreviewSessions.activeSessionId")
+    || !previewHtml.includes("stylePreviewAdoptions")
+    || !previewHtml.includes("function fixtureReadOnlySources(element, targetKind)")
+    || !previewHtml.includes("function fixtureAccessibleNameSource(element)")
+    || !previewHtml.includes("function fixtureTypographySource(element, field, property, computedField = field)")
+    || !previewHtml.includes('property === "textDecoration" ? "textDecorationLine" : property')
+    || !previewHtml.includes('"propagated-from-ancestor"')
+    || !previewHtml.includes('if (property === "whiteSpace") scheduleFrameTree()')
+    || !previewHtml.includes('post("vcc:selection-readonly-sources"')
+    || !previewHtml.includes("sources: fixtureReadOnlySources(element, selectedSelectionTarget.targetKind)")
     || !previewHtml.includes("vcc:set-interaction-mode")
     || !previewHtml.includes("vcc:navigation")
     || !previewHtml.includes("vcc:navigate-history")
@@ -1393,10 +1826,88 @@ try {
     throw new Error("Static JSX text writeback failed or was not escaped safely.");
   }
 
-  const href = await json("/api/style", {
+  const blurRaceOwner = text.model.elements.find((element) => element.id === "docsLink");
+  const frozenTextTarget = blurRaceOwner?.selectionTargets?.texts?.[0]
+    || blurRaceOwner?.selectionTargets?.text
+    || null;
+  const switchedElementTarget = blurRaceOwner?.selectionTargets?.element || null;
+  if (
+    !frozenTextTarget
+    || !switchedElementTarget
+    || frozenTextTarget.targetId === switchedElementTarget.targetId
+    || frozenTextTarget.ownerElementId !== switchedElementTarget.ownerElementId
+  ) {
+    throw new Error("Fixture docsLink must expose distinct TextTarget and ElementTarget identities for the blur selection race.");
+  }
+  const frozenBlurSelectionTarget = {
+    version: 1,
+    targetId: frozenTextTarget.targetId,
+    targetKind: frozenTextTarget.kind,
+    elementFamily: frozenTextTarget.family,
+    ownerElementId: frozenTextTarget.ownerElementId,
+    presentationOwnerElementId: frozenTextTarget.presentationOwnerElementId,
+    sourceRange: { ...frozenTextTarget.sourceRange },
+    directTextIndex: frozenTextTarget.directTextIndex,
+    sourceText: frozenTextTarget.text,
+    runtimeTextRange: {
+      ...runtimeTextRangesFromChildNodes([
+        { nodeType: 3, nodeValue: frozenTextTarget.text },
+      ])[frozenTextTarget.directTextIndex],
+      runtimeTextId: `desktop:${blurRaceOwner.id}:text:${frozenTextTarget.directTextIndex}`,
+    },
+  };
+  if (
+    frozenBlurSelectionTarget.runtimeTextRange?.directTextIndex !== frozenTextTarget.directTextIndex
+    || frozenBlurSelectionTarget.runtimeTextRange?.text !== frozenTextTarget.text
+    || !previewHtml.includes("runtimeTextId: ownerRuntimeId + \":text:\" + range.directTextIndex")
+  ) {
+    throw new Error("Fixture blur probe must derive TextTarget runtime evidence from the same DOM child-node algorithm used by the running Preview.");
+  }
+  const blurRaceText = await json("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: text.sourceHash,
+      updates: [{
+        expectedHash: text.sourceHash,
+        elementId: blurRaceOwner.id,
+        property: "textContent",
+        value: "查看文档 QA",
+        breakpoint: "base",
+        codeScope: "instance",
+        selectionTarget: frozenBlurSelectionTarget,
+      }],
+      description: "docsLink.textContent frozen blur context after ElementTarget switch",
+    }),
+  });
+  const blurRacePreview = await fetch(new URL("/preview?frameId=desktop&width=1440", runtime.url));
+  const blurRacePreviewHtml = await blurRacePreview.text();
+  if (
+    blurRaceText.revision !== text.revision + 1
+    || blurRaceText.changes?.[0]?.beforeToken !== "Docs"
+    || blurRaceText.changes?.[0]?.afterToken !== "查看文档 QA"
+    || !blurRaceText.source.includes(">查看文档 QA</a>")
+    || !blurRacePreview.ok
+    || !blurRacePreviewHtml.includes(">查看文档 QA</a>")
+  ) {
+    throw new Error("Frozen TextTarget blur commit did not preserve revision, source Diff, or running Fixture preview after an ElementTarget switch.");
+  }
+  const blurRaceUndo = await json("/api/undo", { method: "POST", body: "{}" });
+  const blurRaceUndoPreview = await fetch(new URL("/preview?frameId=desktop&width=1440", runtime.url));
+  const blurRaceUndoPreviewHtml = await blurRaceUndoPreview.text();
+  if (
+    !blurRaceUndo.source.includes(">Docs</a>")
+    || blurRaceUndo.source.includes(">查看文档 QA</a>")
+    || !blurRaceUndo.canRedo
+    || !blurRaceUndoPreview.ok
+    || !blurRaceUndoPreviewHtml.includes(">Docs</a>")
+  ) {
+    throw new Error("Frozen TextTarget blur transaction Undo did not restore the exact source and Fixture preview.");
+  }
+
+  const href = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: blurRaceUndo.sourceHash,
       elementId: "docsLink",
       property: "href",
       value: "/guides?tab=fixture&mode=edit",
@@ -1547,10 +2058,40 @@ try {
     throw new Error("Negative fractional letter-spacing writeback failed.");
   }
 
-  const fontFamilyAndTextAlign = await json("/api/styles", {
+  const textEnumClosedRange = await json("/api/styles", {
     method: "POST",
     body: JSON.stringify({
       expectedHash: letterSpacing.sourceHash,
+      description: "Set closed responsive text enum ranges from browser defaults",
+      updates: [
+        { elementId: "primaryAction", property: "textDecoration", value: "underline", breakpoint: "md", codeScope: "instance" },
+        { elementId: "primaryAction", property: "textDecoration", value: "none", breakpoint: "lg", codeScope: "instance" },
+        { elementId: "primaryAction", property: "textTransform", value: "uppercase", breakpoint: "md", codeScope: "instance" },
+        { elementId: "primaryAction", property: "textTransform", value: "none", breakpoint: "lg", codeScope: "instance" },
+        { elementId: "primaryAction", property: "whiteSpace", value: "nowrap", breakpoint: "md", codeScope: "instance" },
+        { elementId: "primaryAction", property: "whiteSpace", value: "normal", breakpoint: "lg", codeScope: "instance" },
+      ],
+    }),
+  });
+  const closedRangeTokens = [
+    "md:underline",
+    "lg:no-underline",
+    "md:uppercase",
+    "lg:normal-case",
+    "md:whitespace-nowrap",
+    "lg:whitespace-normal",
+  ];
+  if (
+    textEnumClosedRange.changes.length !== 6
+    || !closedRangeTokens.every((token) => textEnumClosedRange.source.includes(token))
+  ) {
+    throw new Error("No-token text enum closed-range writeback did not create start and proven restore tokens.");
+  }
+
+  const fontFamilyAndTextAlign = await json("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: textEnumClosedRange.sourceHash,
       description: "Set title font family and text alignment",
       updates: [
         { elementId: "title", property: "fontFamily", value: "serif", breakpoint: "base", codeScope: "instance" },
@@ -1564,20 +2105,237 @@ try {
   ) {
     throw new Error("Font-family and text-align atomic writeback failed.");
   }
+  const titleBeforeTextEnumCommit = fontFamilyAndTextAlign.model.elements.find((element) => (
+    element.id === "title"
+  ));
+  const titleTargetBeforeTextEnumCommit = titleBeforeTextEnumCommit?.selectionTargets?.texts?.[0]
+    || titleBeforeTextEnumCommit?.selectionTargets?.text
+    || null;
+  if (!titleTargetBeforeTextEnumCommit) {
+    throw new Error("TextTarget HMR recovery probe requires the title text target.");
+  }
+  const titleSelectionBeforeTextEnumCommit = {
+    frameId: "fixture-desktop",
+    path: ["app", "title"],
+    targetPath: ["app", "title", titleTargetBeforeTextEnumCommit.targetId],
+    depth: 2,
+    elementDepth: 1,
+    targetId: titleTargetBeforeTextEnumCommit.targetId,
+    targetKind: "text",
+    elementFamily: titleTargetBeforeTextEnumCommit.family,
+    parentTargetId: titleTargetBeforeTextEnumCommit.parentTargetId,
+    ownerElementId: titleTargetBeforeTextEnumCommit.ownerElementId,
+    presentationOwnerElementId: titleTargetBeforeTextEnumCommit.presentationOwnerElementId,
+    elementId: "title",
+    runtimeId: "fixture:title:0",
+    runtimeTextRange: {
+      runtimeTextId: "fixture:title:text:0",
+      directTextIndex: titleTargetBeforeTextEnumCommit.directTextIndex,
+      textNodeIndex: titleTargetBeforeTextEnumCommit.directTextIndex,
+      startOffset: 0,
+      endOffset: Math.max(1, String(titleTargetBeforeTextEnumCommit.text || "").length),
+      text: titleTargetBeforeTextEnumCommit.text,
+      targetId: titleTargetBeforeTextEnumCommit.targetId,
+    },
+    runtimeTextRanges: [],
+    runtimeProperties: {},
+    runtimePath: [],
+  };
+
+  const textEnumStyles = await json("/api/styles", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: fontFamilyAndTextAlign.sourceHash,
+      description: "Set title text decoration, transform, and white space",
+      updates: [
+        { elementId: "title", property: "textDecoration", value: "line-through", breakpoint: "base", codeScope: "instance" },
+        { elementId: "title", property: "textTransform", value: "capitalize", breakpoint: "base", codeScope: "instance" },
+        { elementId: "title", property: "whiteSpace", value: "pre-wrap", breakpoint: "base", codeScope: "instance" },
+      ],
+    }),
+  });
+  if (
+    textEnumStyles.changes.length !== 3
+    || !["line-through", "capitalize", "whitespace-pre-wrap"].every((token) => (
+      textEnumStyles.source.includes(token)
+    ))
+  ) {
+    throw new Error("Text decoration-line, transform, and white-space atomic writeback failed.");
+  }
+  const titleAfterTextEnumCommit = textEnumStyles.model.elements.find((element) => (
+    element.id === "title"
+  ));
+  const rebasedTitleSelection = rebaseTextSelectionTarget(
+    titleSelectionBeforeTextEnumCommit,
+    titleAfterTextEnumCommit,
+  );
+  const rebasedTitleTarget = titleAfterTextEnumCommit?.selectionTargets?.texts?.find((target) => (
+    target.targetId === rebasedTitleSelection?.targetId
+  )) || null;
+  if (
+    !rebasedTitleSelection
+    || !rebasedTitleTarget
+    || rebasedTitleSelection.targetId === titleSelectionBeforeTextEnumCommit.targetId
+    || titleAfterTextEnumCommit.selectionTargets.texts.some((target) => (
+      target.targetId === titleSelectionBeforeTextEnumCommit.targetId
+    ))
+  ) {
+    throw new Error("A successful TextTarget Commit must safely rebase the current selection after source ranges move.");
+  }
+  const noReselectPreviewElement = { style: { whiteSpace: "" } };
+  const noReselectPreviewSessionId = "fixture-text-target-hmr-followup";
+  stylePreviewSessions.begin(
+    noReselectPreviewElement,
+    "whiteSpace",
+    noReselectPreviewSessionId,
+    "nowrap",
+  );
+  if (noReselectPreviewElement.style.whiteSpace !== "nowrap") {
+    throw new Error("The rebased TextTarget must remain available for a second property Preview without reselecting.");
+  }
+  const textEnumFollowup = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: textEnumStyles.sourceHash,
+      elementId: "title",
+      property: "whiteSpace",
+      value: "nowrap",
+      breakpoint: "base",
+      codeScope: "instance",
+      selectionTarget: {
+        version: 1,
+        targetId: rebasedTitleTarget.targetId,
+        targetKind: rebasedTitleTarget.kind,
+        elementFamily: rebasedTitleTarget.family,
+        ownerElementId: rebasedTitleTarget.ownerElementId,
+        presentationOwnerElementId: rebasedTitleTarget.presentationOwnerElementId,
+        sourceRange: rebasedTitleTarget.sourceRange,
+        directTextIndex: rebasedTitleTarget.directTextIndex,
+        sourceText: rebasedTitleTarget.text,
+        runtimeTextRange: rebasedTitleSelection.runtimeTextRange,
+      },
+    }),
+  });
+  stylePreviewSessions.settle(
+    noReselectPreviewElement,
+    "whiteSpace",
+    noReselectPreviewSessionId,
+  );
+  if (
+    !textEnumFollowup.source.includes("whitespace-nowrap")
+    || textEnumFollowup.source.includes("whitespace-pre-wrap")
+    || noReselectPreviewElement.style.whiteSpace !== ""
+  ) {
+    throw new Error("Commit → HMR → second-property Preview/Commit must work without reselecting the TextTarget.");
+  }
+  const titleAfterSecondCommit = textEnumFollowup.model.elements.find((element) => (
+    element.id === "title"
+  ));
+  const selectionAfterSecondCommit = rebaseTextSelectionTarget(
+    rebasedTitleSelection,
+    titleAfterSecondCommit,
+  );
+  const selectionTargetForProbe = (selection, modelElement) => {
+    const target = modelElement?.selectionTargets?.texts?.find((candidate) => (
+      candidate.targetId === selection?.targetId
+    )) || null;
+    if (!selection || !target) return null;
+    return {
+      version: 1,
+      targetId: target.targetId,
+      targetKind: target.kind,
+      elementFamily: target.family,
+      ownerElementId: target.ownerElementId,
+      presentationOwnerElementId: target.presentationOwnerElementId,
+      sourceRange: target.sourceRange,
+      directTextIndex: target.directTextIndex,
+      sourceText: target.text,
+      runtimeTextRange: selection.runtimeTextRange,
+    };
+  };
+  if (!selectionTargetForProbe(selectionAfterSecondCommit, titleAfterSecondCommit)) {
+    throw new Error("The second TextTarget Commit must leave a valid selection for Undo recovery.");
+  }
+  const textEnumFollowupUndo = await json("/api/undo", {
+    method: "POST",
+    body: "{}",
+  });
+  const titleAfterFollowupUndo = textEnumFollowupUndo.model.elements.find((element) => (
+    element.id === "title"
+  ));
+  const selectionAfterFollowupUndo = rebaseTextSelectionTarget(
+    selectionAfterSecondCommit,
+    titleAfterFollowupUndo,
+  );
+  const selectionTargetAfterFollowupUndo = selectionTargetForProbe(
+    selectionAfterFollowupUndo,
+    titleAfterFollowupUndo,
+  );
+  if (
+    !selectionTargetAfterFollowupUndo
+    || titleAfterFollowupUndo?.properties?.whiteSpace?.scopes?.base?.value !== "pre-wrap"
+  ) {
+    throw new Error(`Undo must rebase the current TextTarget selection without requiring a Navigator reselect: ${JSON.stringify({
+      beforeTargetId: selectionAfterSecondCommit?.targetId,
+      afterTargetIds: titleAfterFollowupUndo?.selectionTargets?.texts?.map((target) => target.targetId),
+      runtimeTextRange: selectionAfterSecondCommit?.runtimeTextRange,
+      whiteSpace: titleAfterFollowupUndo?.properties?.whiteSpace?.scopes?.base?.value,
+    })}`);
+  }
+  const noReselectAfterUndoCommit = await json("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: textEnumFollowupUndo.sourceHash,
+      elementId: "title",
+      property: "whiteSpace",
+      value: "pre-wrap",
+      breakpoint: "base",
+      codeScope: "instance",
+      selectionTarget: selectionTargetAfterFollowupUndo,
+    }),
+  });
+  if (
+    noReselectAfterUndoCommit.changes[0]?.changed !== false
+    || noReselectAfterUndoCommit.sourceHash !== textEnumFollowupUndo.sourceHash
+  ) {
+    throw new Error("The Undo-rebased TextTarget must accept a follow-up submission without clearing Redo.");
+  }
+  const textEnumFollowupRedo = await json("/api/redo", {
+    method: "POST",
+    body: "{}",
+  });
+  const titleAfterFollowupRedo = textEnumFollowupRedo.model.elements.find((element) => (
+    element.id === "title"
+  ));
+  const selectionAfterFollowupRedo = rebaseTextSelectionTarget(
+    selectionAfterFollowupUndo,
+    titleAfterFollowupRedo,
+  );
+  const selectionTargetAfterFollowupRedo = selectionTargetForProbe(
+    selectionAfterFollowupRedo,
+    titleAfterFollowupRedo,
+  );
+  if (
+    !selectionTargetAfterFollowupRedo
+    || titleAfterFollowupRedo?.properties?.whiteSpace?.scopes?.base?.value !== "nowrap"
+  ) {
+    throw new Error("Redo must rebase the TextTarget and keep the Inspector edit context available.");
+  }
 
   const foregroundColor = await json("/api/style", {
     method: "POST",
     body: JSON.stringify({
-      expectedHash: fontFamilyAndTextAlign.sourceHash,
+      expectedHash: textEnumFollowupRedo.sourceHash,
       elementId: "title",
       property: "color",
       value: "#ff3366",
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget: selectionTargetAfterFollowupRedo,
     }),
   });
   if (
-    !foregroundColor.source.includes("text-2xl font-bold text-[#ff3366] leading-[27.5px] -tracking-[0.4px] font-serif text-center")
+    !foregroundColor.source.includes("text-2xl font-bold text-[#ff3366] leading-[27.5px] -tracking-[0.4px] font-serif text-center line-through capitalize whitespace-nowrap")
     || foregroundColor.source.includes("text-slate-900")
   ) {
     throw new Error("Foreground text color writeback failed.");
@@ -1592,6 +2350,9 @@ try {
     || reparsedTitle?.properties.lineHeight?.scopes.base?.value !== 27.5
     || reparsedTitle?.properties.letterSpacing?.scopes.base?.value !== -0.4
     || reparsedTitle?.properties.textAlign?.scopes.base?.value !== "center"
+    || reparsedTitle?.properties.textDecoration?.scopes.base?.value !== "line-through"
+    || reparsedTitle?.properties.textTransform?.scopes.base?.value !== "capitalize"
+    || reparsedTitle?.properties.whiteSpace?.scopes.base?.value !== "nowrap"
   ) {
     throw new Error("Typography properties did not round-trip through the source model.");
   }
@@ -1670,7 +2431,14 @@ try {
     name: "live-project-probe",
     private: true,
     scripts: { dev: "node dev-server.mjs" },
-    devDependencies: { vite: "^7.0.0" },
+    dependencies: {
+      react: "^19.0.0",
+      "react-dom": "^19.0.0",
+    },
+    devDependencies: {
+      vite: "^7.0.0",
+      "@vitejs/plugin-react": "^5.0.0",
+    },
   }, null, 2), "utf8");
   await mkdir(resolve(liveRoot, "src"), { recursive: true });
   await writeFile(resolve(liveRoot, "index.html"), '<!doctype html><html><body><div id="root"></div></body></html>', "utf8");
@@ -1733,10 +2501,25 @@ server.listen(port, "127.0.0.1");
     method: "POST",
     body: JSON.stringify({ projectDir: liveRoot }),
   });
+  const canonicalLiveRoot = await realpath(liveRoot);
+  const liveHealth = await json("/api/health");
   if (
-    live.phase !== "M3-A4.9-selected-instance-geometry"
+    live.phase !== "M3-A6.1-vanilla-web-runtime-complete"
     || live.project.mode !== "live"
     || live.project.framework.id !== "vite"
+    || live.adapterId !== "vite-react"
+    || live.adapterVersion !== "1.0.0"
+    || live.runtimeKind !== "framework-dev-server"
+    || live.capabilities.sourcePatchPlan !== "SourcePatchPlan/v1"
+    || JSON.stringify(live.capabilities.selectionKinds) !== JSON.stringify(["project-directory"])
+    || live.project.adapterId !== "vite-react"
+    || live.project.runtime.adapterId !== "vite-react"
+    || live.project.runtime.selection.selectionKind !== "project-directory"
+    || live.project.runtime.selection.projectRoot !== canonicalLiveRoot
+    || liveHealth.adapterId !== "vite-react"
+    || liveHealth.adapterVersion !== "1.0.0"
+    || liveHealth.runtimeKind !== "framework-dev-server"
+    || liveHealth.capabilities.sourceInstrumentation !== "react-jsx-shadow-workspace"
     || live.project.runtime.status !== "ready"
     || live.project.mapping.status !== "ready"
     || live.project.mapping.strategy !== "shadow-workspace-repeat-instance-v1"
@@ -2252,6 +3035,10 @@ server.listen(port, "127.0.0.1");
       "dynamic-route-template-read-only",
       "active-frame-source-layer-tree",
       "layer-tree-exact-text-target-range-selection",
+      "element-target-readonly-accessible-name-source",
+      "text-target-readonly-typography-source",
+      "selection-readonly-source-no-preview-commit",
+      "fixture-selection-readonly-source-runtime",
       "inspector-parent-child-neighborhood",
       "deepest-mapped-single-click",
       "layer-tree-selection-focus",
@@ -2271,6 +3058,11 @@ server.listen(port, "127.0.0.1");
       "iframe-space-drag-canvas-pan",
       "selected-element-direct-controls",
       "property-input-blur-commit",
+      "live-preview-frozen-success-settlement",
+      "live-preview-frozen-failure-cancel",
+      "fixture-preview-complete-property-contract",
+      "fixture-preview-commit-adopt-cancel-baseline",
+      "text-target-blur-selection-switch-frozen-commit-undo",
       "five-default-responsive-frames",
       "resize-without-iframe-reload",
       "elastic-frame-close",
@@ -2280,6 +3072,7 @@ server.listen(port, "127.0.0.1");
       "base-writeback",
       "breakpoint-writeback",
       "closed-responsive-range-writeback",
+      "text-enum-browser-default-closed-range-writeback",
       "static-jsx-text-writeback",
       "static-jsx-href-writeback",
       "static-jsx-target-writeback",
@@ -2292,6 +3085,12 @@ server.listen(port, "127.0.0.1");
       "foreground-color-writeback-currentcolor-safety",
       "font-weight-line-height-letter-spacing-writeback",
       "font-family-text-align-atomic-writeback",
+      "text-enum-base-atomic-writeback",
+      "text-target-hmr-rebase-followup-preview-commit",
+      "text-target-commit-undo-redo-editability",
+      "text-enum-conflict-writeback-rejection",
+      "text-decoration-line-only-preview-cancel-baseline",
+      "text-enum-runtime-source-fail-closed",
       "hmr-confirmed-preview-settlement",
       "absolute-position-writeback",
       "undo-redo",

@@ -41,6 +41,20 @@ function anchorHasTarget(html, href, target) {
   ));
 }
 
+function elementSelectionTargetPayload(element) {
+  const target = element.selectionTargets?.element || null;
+  if (!target) throw new Error("Nextly target attribute is missing ElementTarget evidence.");
+  return {
+    version: 1,
+    targetId: target.targetId,
+    targetKind: target.kind,
+    elementFamily: target.family,
+    ownerElementId: target.ownerElementId,
+    presentationOwnerElementId: target.presentationOwnerElementId,
+    sourceRange: target.sourceRange,
+  };
+}
+
 try {
   await cp(nextlyRoot, tempRoot, {
     recursive: true,
@@ -53,7 +67,7 @@ try {
   runtime = await startVisualCodeCanvasBrowser({ projectDir: tempRoot, port: 0 });
   const initial = await requestJson("/api/state");
   if (
-    initial.phase !== "M3-A4.9-selected-instance-geometry"
+    initial.phase !== "M3-A6.1-vanilla-web-runtime-complete"
     || initial.project.framework.id !== "next"
     || initial.project.framework.version !== "14.2.3"
     || initial.project.mapping.status !== "ready"
@@ -78,6 +92,7 @@ try {
   const originalSource = await readFile(resolve(tempRoot, target.sourcePath), "utf8");
   const originalTarget = target.properties.target.scopes.base.value;
   const targetHref = target.properties.href.scopes.base.value;
+  const selectionTarget = elementSelectionTargetPayload(target);
   const marker = "_self";
   const conflict = await requestJson("/api/style", {
     method: "POST",
@@ -90,6 +105,7 @@ try {
       value: marker,
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget,
     }),
   }, 409);
   if (conflict.code !== "SOURCE_CONFLICT") {
@@ -107,6 +123,7 @@ try {
       value: marker,
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget,
     }),
   });
   const writtenElement = written.model.elements.find((element) => element.sourcePath === target.sourcePath && element.id === target.id);
@@ -141,7 +158,7 @@ try {
 
   process.stdout.write(`${JSON.stringify({
     ok: true,
-    phase: "M3-A4.9-selected-instance-geometry",
+    phase: "M3-A6.1-vanilla-web-runtime-complete",
     project: "nextly-template",
     framework: initial.project.framework,
     target: {

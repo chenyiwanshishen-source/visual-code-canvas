@@ -1,5 +1,34 @@
 export const SELECTION_TARGET_VERSION = 1;
 
+export const PREVIEW_STYLE_PROPERTY_NAMES = Object.freeze([
+  "padding",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "marginTop",
+  "marginRight",
+  "marginBottom",
+  "marginLeft",
+  "borderRadius",
+  "gap",
+  "rowGap",
+  "columnGap",
+  "backgroundColor",
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "color",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
+  "alignItems",
+  "justifyContent",
+]);
+
 export const ELEMENT_FAMILIES = [
   "document",
   "container",
@@ -123,6 +152,70 @@ export function propertyAppliesToSelectionTarget(definition, targetKind, element
   if (!allowedKinds.includes(targetKind)) return false;
   const allowedFamilies = definition.allowedElementFamilies || ELEMENT_FAMILIES;
   return allowedFamilies.includes(elementFamily);
+}
+
+export function readonlySourceMessageMatchesSelection(selection, data) {
+  return ["element", "text"].includes(selection?.targetKind)
+    && selection.frameId === data?.frameId
+    && selection.targetKind === data?.targetKind
+    && selection.elementId === data?.elementId
+    && selection.targetId === data?.targetId
+    && (!selection.runtimeId || selection.runtimeId === data?.runtimeId);
+}
+
+function normalizedTextIdentity(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
+
+function textSelectionTargets(element) {
+  if (Array.isArray(element?.selectionTargets?.texts)) {
+    return element.selectionTargets.texts;
+  }
+  return element?.selectionTargets?.text ? [element.selectionTargets.text] : [];
+}
+
+export function rebaseTextSelectionTarget(selection, element) {
+  if (
+    selection?.targetKind !== "text"
+    || !element
+    || selection.elementId !== element.id
+  ) return null;
+  const runtimeRange = selection.runtimeTextRange;
+  if (!Number.isInteger(runtimeRange?.directTextIndex)) return null;
+  const expectedText = normalizedTextIdentity(runtimeRange.text);
+  if (!expectedText) return null;
+  const candidates = textSelectionTargets(element).filter((target) => (
+    target.directTextIndex === runtimeRange.directTextIndex
+    && normalizedTextIdentity(target.text) === expectedText
+  ));
+  if (candidates.length !== 1) return null;
+  const target = candidates[0];
+  const path = Array.isArray(selection.path) ? selection.path : [];
+  const elementDepth = Number.isInteger(selection.elementDepth)
+    ? selection.elementDepth
+    : Math.max(0, path.lastIndexOf(selection.elementId));
+  return {
+    ...selection,
+    targetId: target.targetId,
+    targetPath: [...path, target.targetId],
+    depth: elementDepth + 1,
+    elementDepth,
+    elementFamily: target.family || selection.elementFamily,
+    parentTargetId: target.parentTargetId || selection.elementId,
+    ownerElementId: target.ownerElementId || selection.elementId,
+    presentationOwnerElementId: target.presentationOwnerElementId || selection.elementId,
+    runtimeTextRange: {
+      ...runtimeRange,
+      targetId: target.targetId,
+    },
+    runtimeTextRanges: Array.isArray(selection.runtimeTextRanges)
+      ? selection.runtimeTextRanges.map((range) => (
+          range?.directTextIndex === target.directTextIndex
+            ? { ...range, targetId: target.targetId }
+            : range
+        ))
+      : selection.runtimeTextRanges,
+  };
 }
 
 export function createSelectionTargets({

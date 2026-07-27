@@ -1,7 +1,7 @@
 {
-  "schema": "BoundaryCoverageReport/v1",
-  "protocol": "PropertyProtocol/v4",
-  "generatedAt": "2026-07-23T04:45:06.063Z",
+  "schema": "BoundaryCoverageReport/v2",
+  "protocol": "PropertyProtocol/v5",
+  "generatedAt": "2026-07-26T15:32:22.258Z",
   "generationCommand": "npm run report:coverage",
   "denominators": {
     "elementCount": "每个解析到的项目拥有 JSX intrinsic element 计一次。",
@@ -9,7 +9,8 @@
     "writablePropertyCount": "每个 readable property 具有 DIRECT 决策并开放对应模式写回时计一次。",
     "propertyResults": "与 readablePropertyCount 一对一；补充元素级缺口另列 supplementalGaps，不重复进入属性分母。",
     "familyCounts": "每个非 DIRECT 属性决策只归入一个 Capability Family；gapCount 之和等于非 DIRECT propertyResults 之和。",
-    "retryableConflict": "事务暂态，不进入能力支持单元的分母。"
+    "retryableConflict": "事务暂态，不进入能力支持单元的分母。",
+    "inspectorIntegrity": "按 SelectionTarget、属性所有者、Preview 目标与 DIRECT 实例作用域逐字段计数；任一错误计数非零即门禁失败。"
   },
   "fixture": {
     "projectPath": "fixtures/m0",
@@ -20,8 +21,8 @@
       "totals": {
         "fileCount": 1,
         "elementCount": 10,
-        "readablePropertyCount": 203,
-        "writablePropertyCount": 200,
+        "readablePropertyCount": 233,
+        "writablePropertyCount": 230,
         "readOnlyPropertyCount": 3,
         "editableElementCount": 10,
         "readOnlyElementCount": 0,
@@ -203,6 +204,27 @@
           "writableElementCount": 10,
           "readOnlyElementCount": 0
         },
+        "textDecoration": {
+          "definitionId": "typography.text-decoration",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
+        "textTransform": {
+          "definitionId": "typography.text-transform",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
+        "whiteSpace": {
+          "definitionId": "typography.white-space",
+          "maturity": "live",
+          "readableElementCount": 10,
+          "writableElementCount": 10,
+          "readOnlyElementCount": 0
+        },
         "left": {
           "definitionId": "position.left",
           "maturity": "fixture",
@@ -265,7 +287,7 @@
         },
         "propertyResults": {
           "UNSUPPORTED": 3,
-          "DIRECT": 200
+          "DIRECT": 230
         },
         "familyCounts": {
           "element-semantics": {
@@ -1212,6 +1234,86 @@
             "count": 4
           },
           {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
             "property": "top",
             "selectionTargetKind": "element",
             "elementFamily": "text-container",
@@ -1220,8 +1322,70 @@
             "editContext": "base",
             "status": "supported",
             "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
           }
         ]
+      },
+      "inspectorIntegrity": {
+        "protocol": "InspectorIntegrity/v1",
+        "counters": {
+          "wrongPropertyDisplayCount": 0,
+          "wrongOwnerCount": 0,
+          "crossTargetPreviewCount": 0,
+          "wrongGlobalPropagationCount": 0
+        },
+        "samples": {
+          "wrongPropertyDisplayCount": [],
+          "wrongOwnerCount": [],
+          "crossTargetPreviewCount": [],
+          "wrongGlobalPropagationCount": []
+        },
+        "checkedFieldCount": 200,
+        "checkedDecisionCount": 230,
+        "checkedContextOwnerCount": 0,
+        "ownerEvidenceMissingCount": 0,
+        "requiredOwnerEvidenceMissingCount": 0,
+        "gatePassed": true,
+        "evidenceScope": "property-registry-model-projection"
       },
       "liveEditableProperties": [
         "textContent",
@@ -1248,6 +1412,9 @@
         "letterSpacing",
         "color",
         "textAlign",
+        "textDecoration",
+        "textTransform",
+        "whiteSpace",
         "alignItems",
         "justifyContent"
       ],
@@ -1271,9 +1438,9 @@
       "totals": {
         "fileCount": 22,
         "elementCount": 235,
-        "readablePropertyCount": 4055,
-        "writablePropertyCount": 3859,
-        "readOnlyPropertyCount": 196,
+        "readablePropertyCount": 4637,
+        "writablePropertyCount": 4429,
+        "readOnlyPropertyCount": 208,
         "editableElementCount": 228,
         "readOnlyElementCount": 7,
         "ambiguousElementCount": 0
@@ -1454,6 +1621,27 @@
           "writableElementCount": 190,
           "readOnlyElementCount": 4
         },
+        "textDecoration": {
+          "definitionId": "typography.text-decoration",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
+        "textTransform": {
+          "definitionId": "typography.text-transform",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
+        "whiteSpace": {
+          "definitionId": "typography.white-space",
+          "maturity": "live",
+          "readableElementCount": 194,
+          "writableElementCount": 190,
+          "readOnlyElementCount": 4
+        },
         "left": {
           "definitionId": "position.left",
           "maturity": "fixture",
@@ -1505,8 +1693,8 @@
         }
       },
       "readOnlyReasons": {
-        "UNSUPPORTED_ADAPTER": 155,
-        "DYNAMIC_EXPRESSION": 44
+        "UNSUPPORTED_ADAPTER": 164,
+        "DYNAMIC_EXPRESSION": 47
       },
       "boundary": {
         "protocol": "DeterministicBoundaryDecision/v1",
@@ -1517,8 +1705,8 @@
           "UNSUPPORTED": 7
         },
         "propertyResults": {
-          "UNSUPPORTED": 196,
-          "DIRECT": 3859
+          "UNSUPPORTED": 208,
+          "DIRECT": 4429
         },
         "familyCounts": {
           "element-semantics": {
@@ -1550,10 +1738,10 @@
             "SAFETY_BLOCKED": 0
           },
           "style-representation": {
-            "gapCount": 41,
+            "gapCount": 44,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 41,
+            "UNSUPPORTED": 44,
             "SAFETY_BLOCKED": 0
           },
           "cascade-context": {
@@ -1564,10 +1752,10 @@
             "SAFETY_BLOCKED": 0
           },
           "property-creation-conflict": {
-            "gapCount": 155,
+            "gapCount": 164,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 155,
+            "UNSUPPORTED": 164,
             "SAFETY_BLOCKED": 0
           },
           "special-element-resource": {
@@ -5306,8 +5494,510 @@
             "editContext": "base",
             "status": "unsupported",
             "count": 20
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 70
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 18
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 49
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 70
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 18
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 49
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 70
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 2
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 18
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 11
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 8
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 49
           }
         ]
+      },
+      "inspectorIntegrity": {
+        "protocol": "InspectorIntegrity/v1",
+        "counters": {
+          "wrongPropertyDisplayCount": 0,
+          "wrongOwnerCount": 0,
+          "crossTargetPreviewCount": 0,
+          "wrongGlobalPropagationCount": 0
+        },
+        "samples": {
+          "wrongPropertyDisplayCount": [],
+          "wrongOwnerCount": [],
+          "crossTargetPreviewCount": [],
+          "wrongGlobalPropagationCount": []
+        },
+        "checkedFieldCount": 3206,
+        "checkedDecisionCount": 4429,
+        "checkedContextOwnerCount": 171,
+        "ownerEvidenceMissingCount": 0,
+        "requiredOwnerEvidenceMissingCount": 0,
+        "gatePassed": true,
+        "evidenceScope": "property-registry-model-projection"
       },
       "liveEditableProperties": [
         "textContent",
@@ -5334,6 +6024,9 @@
         "letterSpacing",
         "color",
         "textAlign",
+        "textDecoration",
+        "textTransform",
+        "whiteSpace",
         "alignItems",
         "justifyContent"
       ],
@@ -5357,9 +6050,9 @@
       "totals": {
         "fileCount": 101,
         "elementCount": 951,
-        "readablePropertyCount": 16677,
-        "writablePropertyCount": 15588,
-        "readOnlyPropertyCount": 1089,
+        "readablePropertyCount": 19179,
+        "writablePropertyCount": 17943,
+        "readOnlyPropertyCount": 1236,
         "editableElementCount": 896,
         "readOnlyElementCount": 55,
         "ambiguousElementCount": 0
@@ -5540,6 +6233,27 @@
           "writableElementCount": 785,
           "readOnlyElementCount": 49
         },
+        "textDecoration": {
+          "definitionId": "typography.text-decoration",
+          "maturity": "live",
+          "readableElementCount": 834,
+          "writableElementCount": 785,
+          "readOnlyElementCount": 49
+        },
+        "textTransform": {
+          "definitionId": "typography.text-transform",
+          "maturity": "live",
+          "readableElementCount": 834,
+          "writableElementCount": 785,
+          "readOnlyElementCount": 49
+        },
+        "whiteSpace": {
+          "definitionId": "typography.white-space",
+          "maturity": "live",
+          "readableElementCount": 834,
+          "writableElementCount": 785,
+          "readOnlyElementCount": 49
+        },
         "left": {
           "definitionId": "position.left",
           "maturity": "fixture",
@@ -5591,8 +6305,8 @@
         }
       },
       "readOnlyReasons": {
-        "UNSUPPORTED_ADAPTER": 845,
-        "DYNAMIC_EXPRESSION": 255
+        "UNSUPPORTED_ADAPTER": 914,
+        "DYNAMIC_EXPRESSION": 333
       },
       "boundary": {
         "protocol": "DeterministicBoundaryDecision/v1",
@@ -5603,8 +6317,8 @@
           "UNSUPPORTED": 55
         },
         "propertyResults": {
-          "UNSUPPORTED": 1089,
-          "DIRECT": 15588
+          "UNSUPPORTED": 1236,
+          "DIRECT": 17943
         },
         "familyCounts": {
           "element-semantics": {
@@ -5636,10 +6350,10 @@
             "SAFETY_BLOCKED": 0
           },
           "style-representation": {
-            "gapCount": 244,
+            "gapCount": 322,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 244,
+            "UNSUPPORTED": 322,
             "SAFETY_BLOCKED": 0
           },
           "cascade-context": {
@@ -5650,10 +6364,10 @@
             "SAFETY_BLOCKED": 0
           },
           "property-creation-conflict": {
-            "gapCount": 845,
+            "gapCount": 914,
             "RETRYABLE_CONFLICT": 0,
             "MODE_REQUIRED": 0,
-            "UNSUPPORTED": 845,
+            "UNSUPPORTED": 914,
             "SAFETY_BLOCKED": 0
           },
           "special-element-resource": {
@@ -11172,6 +11886,486 @@
             "count": 92
           },
           {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 7
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 36
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 15
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 98
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 320
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 14
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "textDecoration",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 7
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 36
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 15
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 98
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 320
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 14
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "textTransform",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
+          },
+          {
             "property": "top",
             "selectionTargetKind": "element",
             "elementFamily": "button",
@@ -11190,8 +12384,270 @@
             "editContext": "base",
             "status": "unsupported",
             "count": 5
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 7
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "button",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 36
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 15
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 98
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 320
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "document",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 3
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "form",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "link",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 5
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 14
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "list",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "select",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 6
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 2
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 10
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "svg-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 40
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "component-prop",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 3
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "table",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 1
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "dynamic-expression",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "unsupported",
+            "count": 17
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "missing-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 26
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "repeat-data-item",
+            "editContext": "base",
+            "status": "supported",
+            "count": 4
+          },
+          {
+            "property": "whiteSpace",
+            "selectionTargetKind": "text",
+            "elementFamily": "text-container",
+            "representation": "static-class",
+            "instancePattern": "single-source-instance",
+            "editContext": "base",
+            "status": "supported",
+            "count": 212
           }
         ]
+      },
+      "inspectorIntegrity": {
+        "protocol": "InspectorIntegrity/v1",
+        "counters": {
+          "wrongPropertyDisplayCount": 0,
+          "wrongOwnerCount": 0,
+          "crossTargetPreviewCount": 0,
+          "wrongGlobalPropagationCount": 0
+        },
+        "samples": {
+          "wrongPropertyDisplayCount": [],
+          "wrongOwnerCount": [],
+          "crossTargetPreviewCount": [],
+          "wrongGlobalPropagationCount": []
+        },
+        "checkedFieldCount": 12490,
+        "checkedDecisionCount": 17943,
+        "checkedContextOwnerCount": 810,
+        "ownerEvidenceMissingCount": 50,
+        "requiredOwnerEvidenceMissingCount": 0,
+        "gatePassed": true,
+        "evidenceScope": "property-registry-model-projection"
       },
       "liveEditableProperties": [
         "textContent",
@@ -11218,6 +12674,9 @@
         "letterSpacing",
         "color",
         "textAlign",
+        "textDecoration",
+        "textTransform",
+        "whiteSpace",
         "alignItems",
         "justifyContent"
       ],

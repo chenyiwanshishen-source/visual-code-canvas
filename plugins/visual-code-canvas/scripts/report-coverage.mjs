@@ -4,7 +4,10 @@ import { dirname, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { buildPropertyCoverageReport } from "../browser/lib/property-protocol.mjs";
+import {
+  buildPropertyCoverageReport,
+  PROPERTY_PROTOCOL_VERSION,
+} from "../browser/lib/property-protocol.mjs";
 import { parseLiveSourceModel, parseSourceModel } from "../browser/lib/source-model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -99,8 +102,8 @@ const nextly = await liveProjectCoverage(nextlyRoot);
 const tailadmin = await liveProjectCoverage(tailadminRoot);
 
 const report = {
-  schema: "BoundaryCoverageReport/v1",
-  protocol: "PropertyProtocol/v4",
+  schema: "BoundaryCoverageReport/v2",
+  protocol: `PropertyProtocol/v${PROPERTY_PROTOCOL_VERSION}`,
   generatedAt: new Date().toISOString(),
   generationCommand: "npm run report:coverage",
   denominators: {
@@ -110,6 +113,7 @@ const report = {
     propertyResults: "与 readablePropertyCount 一对一；补充元素级缺口另列 supplementalGaps，不重复进入属性分母。",
     familyCounts: "每个非 DIRECT 属性决策只归入一个 Capability Family；gapCount 之和等于非 DIRECT propertyResults 之和。",
     retryableConflict: "事务暂态，不进入能力支持单元的分母。",
+    inspectorIntegrity: "按 SelectionTarget、属性所有者、Preview 目标与 DIRECT 实例作用域逐字段计数；任一错误计数非零即门禁失败。",
   },
   fixture: {
     projectPath: normalizePath(relative(workspaceRoot, dirname(fixturePath))),
@@ -165,10 +169,27 @@ if (
   report.nextly.coverage.totals.ambiguousElementCount !== 0
   || report.tailadmin.coverage.totals.ambiguousElementCount !== 0
 ) {
-  throw new Error("M3-A4.9 must preserve AuthorNodeIdentity v2 and keep distinct authored JSX nodes unambiguous.");
+  throw new Error("M3-A5.1-P0 must preserve AuthorNodeIdentity v2 and keep distinct authored JSX nodes unambiguous.");
 }
 for (const [name, project] of Object.entries({ fixture: report.fixture, nextly: report.nextly, tailadmin: report.tailadmin })) {
-  for (const property of ["fontFamily", "fontWeight", "lineHeight", "letterSpacing", "textAlign"]) {
+  const integrity = project.coverage.inspectorIntegrity;
+  if (
+    integrity?.protocol !== "InspectorIntegrity/v1"
+    || !integrity.gatePassed
+    || Object.values(integrity.counters || {}).some((count) => count !== 0)
+  ) {
+    throw new Error(`${name} failed inspector integrity counters: ${JSON.stringify(integrity)}.`);
+  }
+  for (const property of [
+    "fontFamily",
+    "fontWeight",
+    "lineHeight",
+    "letterSpacing",
+    "textAlign",
+    "textDecoration",
+    "textTransform",
+    "whiteSpace",
+  ]) {
     const coverage = project.coverage.properties[property];
     if (coverage?.maturity !== "live" || coverage.writableElementCount < 1) {
       throw new Error(`${name} did not expose writable ${property} coverage for M3-A5.1.`);
