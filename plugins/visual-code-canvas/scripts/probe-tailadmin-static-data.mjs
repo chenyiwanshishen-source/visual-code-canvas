@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +65,102 @@ async function requestJson(path, options, expectedStatus = 200) {
     throw new Error(`Expected ${expectedStatus}, received ${response.status}: ${JSON.stringify(payload)}`);
   }
   return payload;
+}
+
+async function rawRequestJson(path, options) {
+  const response = await fetch(new URL(path, runtime.url), {
+    ...options,
+    headers: { "Content-Type": "application/json" },
+  });
+  return {
+    status: response.status,
+    payload: await response.json(),
+  };
+}
+
+async function waitForFileSource(filePath, predicate, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const source = await readFile(filePath, "utf8");
+    if (predicate(source)) return source;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 2));
+  }
+  throw new Error(`Timed out waiting for a protected transaction write: ${filePath}`);
+}
+
+async function waitForState(predicate, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await requestJson("/api/state");
+    if (predicate(state)) return state;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 20));
+  }
+  throw new Error("Timed out waiting for TailAdmin source state to reconcile.");
+}
+
+async function observeServerEvent(predicate, timeoutMs = 10_000) {
+  const controller = new AbortController();
+  const response = await fetch(new URL("/api/events", runtime.url), {
+    signal: controller.signal,
+  });
+  if (!response.ok || !response.body) {
+    controller.abort();
+    throw new Error(`Unable to observe server events: ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let settled = false;
+  let timeout = null;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      controller.abort();
+      rejectPromise(new Error("Timed out waiting for the external source event."));
+    }, timeoutMs);
+    const readNext = async () => {
+      try {
+        while (!settled) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const event = JSON.parse(line.slice(6));
+            if (!predicate(event)) continue;
+            settled = true;
+            clearTimeout(timeout);
+            resolvePromise(event);
+            return;
+          }
+        }
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          rejectPromise(new Error("The server event stream closed before the expected event."));
+        }
+      } catch (error) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          rejectPromise(error);
+        }
+      }
+    };
+    readNext();
+  });
+  return {
+    promise,
+    close() {
+      settled = true;
+      clearTimeout(timeout);
+      controller.abort();
+      reader.cancel().catch(() => {});
+    },
+  };
 }
 
 async function waitForHtml(url, predicate, timeoutMs = 25_000) {
@@ -264,6 +360,101 @@ try {
   target = refreshedAfterComponentStyle.model.elements.find((element) => element.id === target.id);
   if (!badgeDefinition || !target) {
     throw new Error("TailAdmin component callsite cleanup lost a stable source identity.");
+  }
+  const raceComponentStyle = await requestJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({
+      expectedHash: badgeDefinition.sourceHash,
+      mappingRevision: badgeDefinition.mappingRevision,
+      locatorFingerprint: badgeDefinition.locatorFingerprint,
+      elementId: badgeDefinition.id,
+      property: "borderRadius",
+      runtimeValue: "9.05%",
+      value: 20,
+      breakpoint: "base",
+      codeScope: "instance",
+    }),
+  });
+  if (
+    !raceComponentStyle.canUndo
+    || await readFile(badgeDefinitionPath, "utf8") !== componentDefinitionWritten
+    || await readFile(badgeCallsitePath, "utf8") !== componentCallsiteWritten
+  ) {
+    throw new Error("TailAdmin external-save race setup did not create the expected multi-file transaction.");
+  }
+  const externalCallsiteSource = originalBadgeCallsiteSource.replace("9.05%", "9.06%");
+  if (externalCallsiteSource === originalBadgeCallsiteSource) {
+    throw new Error("TailAdmin external-save race could not create a distinct valid source.");
+  }
+  const externalEvent = await observeServerEvent((event) => (
+    event.type === "source-changed"
+    && event.origin === "external"
+    && event.conflictDuringServerWrite === true
+  ));
+  let raceUndoSettled = false;
+  const raceUndoPromise = rawRequestJson("/api/undo", { method: "POST", body: "{}" })
+    .finally(() => {
+      raceUndoSettled = true;
+    });
+  await waitForFileSource(
+    badgeCallsitePath,
+    (source) => source === originalBadgeCallsiteSource,
+  );
+  if (raceUndoSettled) {
+    externalEvent.close();
+    throw new Error("TailAdmin external-save injection missed the protected server-write window.");
+  }
+  await writeFile(badgeCallsitePath, externalCallsiteSource, "utf8");
+  const raceUndo = await raceUndoPromise;
+  const observedExternalEvent = await externalEvent.promise;
+  externalEvent.close();
+  const raceSettledState = await waitForState((state) => (
+    state.changeOrigin === "external"
+    && !state.canUndo
+    && !state.canRedo
+    && JSON.stringify(state.model).includes("9.06%")
+  ));
+  if (
+    raceUndo.status !== 409
+    || raceUndo.payload.code !== "SOURCE_CONFLICT"
+    || await readFile(badgeCallsitePath, "utf8") !== externalCallsiteSource
+    || await readFile(badgeDefinitionPath, "utf8") !== componentDefinitionWritten
+    || !observedExternalEvent.sourcePaths?.includes(orderRateCall.sourcePath)
+    || raceSettledState.undoDepth !== 0
+    || raceSettledState.redoDepth !== 0
+  ) {
+    throw new Error(`TailAdmin protected external save was not reconciled safely: ${JSON.stringify({
+      raceUndo,
+      observedExternalEvent,
+      callsitePreserved: await readFile(badgeCallsitePath, "utf8") === externalCallsiteSource,
+      definitionRolledBack: await readFile(badgeDefinitionPath, "utf8") === componentDefinitionWritten,
+      changeOrigin: raceSettledState.changeOrigin,
+      undoDepth: raceSettledState.undoDepth,
+      redoDepth: raceSettledState.redoDepth,
+    })}`);
+  }
+  await writeFile(badgeDefinitionPath, originalBadgeDefinitionSource, "utf8");
+  await writeFile(badgeCallsitePath, originalBadgeCallsiteSource, "utf8");
+  const restoredAfterExternalRace = await waitForState((state) => (
+    state.changeOrigin === "external"
+    && !JSON.stringify(state.model).includes("9.06%")
+    && state.model.elements.some((element) => (
+      element.sourcePath === "src/components/ui/badge/Badge.tsx"
+      && element.sourceId.startsWith("src/components/ui/badge/Badge.tsx:71:")
+    ))
+  ));
+  badgeDefinition = restoredAfterExternalRace.model.elements.find((element) => (
+    element.sourcePath === "src/components/ui/badge/Badge.tsx"
+    && element.sourceId.startsWith("src/components/ui/badge/Badge.tsx:71:")
+  ));
+  target = restoredAfterExternalRace.model.elements.find((element) => element.id === target.id);
+  if (
+    !badgeDefinition
+    || !target
+    || await readFile(badgeDefinitionPath, "utf8") !== originalBadgeDefinitionSource
+    || await readFile(badgeCallsitePath, "utf8") !== originalBadgeCallsiteSource
+  ) {
+    throw new Error("TailAdmin external-save race cleanup did not restore the regression copy.");
   }
 
   const sourcePath = resolve(tempRoot, target.sourcePath);
@@ -674,6 +865,9 @@ try {
       "tailadmin-component-forwarding-atomic-transaction",
       "tailadmin-component-sibling-unchanged",
       "tailadmin-component-instance-undo-redo",
+      "tailadmin-protected-external-save-preservation",
+      "tailadmin-server-write-conflict-reconciliation",
+      "tailadmin-external-conflict-event",
       "tailadmin-chart-series-local-array-provenance",
       "tailadmin-chart-options-local-object-provenance",
       "tailadmin-static-array-field-writeback",

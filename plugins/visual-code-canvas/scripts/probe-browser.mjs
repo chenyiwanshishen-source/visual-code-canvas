@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 
@@ -671,6 +671,17 @@ async function json(path, options, expectedStatus = 200) {
     throw new Error(`Expected ${expectedStatus}, received ${response.status}: ${JSON.stringify(payload)}`);
   }
   return payload;
+}
+
+async function rawJson(path, options) {
+  const response = await fetch(new URL(path, runtime.url), {
+    ...options,
+    headers: { "Content-Type": "application/json" },
+  });
+  return {
+    status: response.status,
+    payload: await response.json(),
+  };
 }
 
 async function waitForState(predicate, timeoutMs = 4_000) {
@@ -2790,7 +2801,7 @@ server.listen(port, "127.0.0.1");
   ) {
     throw new Error("Live iframe wheel or Space-drag handling is incomplete.");
   }
-  const liveElement = live.model.elements.find((element) => element.className?.includes("probe"));
+  let liveElement = live.model.elements.find((element) => element.className?.includes("probe"));
   const dynamicElement = live.model.elements.find((element) => element.dynamicStyleOwner);
   const liveTextElement = live.model.elements.find((element) => element.sourceSnippet.includes('aria-label="Live title"'));
   const liveHrefElement = live.model.elements.find((element) => element.sourceSnippet.includes('aria-label="Live docs"'));
@@ -2833,6 +2844,76 @@ server.listen(port, "127.0.0.1");
   ) {
     throw new Error("Property ownership, WriteTarget, coverage, editability routes, component impact, parent layout, or static property capability is missing.");
   }
+  const concurrentElementTarget = liveElement.selectionTargets.element;
+  const concurrentStyleBody = {
+    expectedHash: liveElement.sourceHash,
+    mappingRevision: liveElement.mappingRevision,
+    locatorFingerprint: liveElement.locatorFingerprint,
+    elementId: liveElement.id,
+    property: "padding",
+    breakpoint: "base",
+    codeScope: "instance",
+    selectionTarget: {
+      version: 1,
+      targetId: concurrentElementTarget.targetId,
+      targetKind: concurrentElementTarget.kind,
+      elementFamily: concurrentElementTarget.family,
+      ownerElementId: concurrentElementTarget.ownerElementId,
+      presentationOwnerElementId: concurrentElementTarget.presentationOwnerElementId,
+      sourceRange: concurrentElementTarget.sourceRange,
+    },
+  };
+  const concurrentStyles = await Promise.all([20, 24].map((value) => rawJson("/api/style", {
+    method: "POST",
+    body: JSON.stringify({ ...concurrentStyleBody, value }),
+  })));
+  const concurrentStyleSuccesses = concurrentStyles.filter((result) => result.status === 200);
+  const concurrentStyleConflicts = concurrentStyles.filter((result) => (
+    result.status === 409
+    && ["SOURCE_CONFLICT", "LIVE_MAPPING_STALE"].includes(result.payload.code)
+  ));
+  if (concurrentStyleSuccesses.length !== 1 || concurrentStyleConflicts.length !== 1) {
+    throw new Error(`Concurrent live writes were not serialized against one baseline: ${JSON.stringify(concurrentStyles)}`);
+  }
+  const concurrentWrittenSource = await readFile(resolve(liveRoot, "src/Card.tsx"), "utf8");
+  if (
+    !concurrentWrittenSource.includes("className=\"probe flex")
+    || Number(concurrentWrittenSource.includes(" p-5 ")) + Number(concurrentWrittenSource.includes(" p-6 ")) !== 1
+  ) {
+    throw new Error("The serialized concurrent write did not produce exactly one source result.");
+  }
+  const concurrentUndos = await Promise.all([
+    rawJson("/api/undo", { method: "POST", body: "{}" }),
+    rawJson("/api/undo", { method: "POST", body: "{}" }),
+  ]);
+  if (
+    concurrentUndos.filter((result) => result.status === 200).length !== 1
+    || concurrentUndos.filter((result) => result.status === 409 && result.payload.code === "NOTHING_TO_UNDO").length !== 1
+  ) {
+    throw new Error(`Concurrent Undo requests did not consume exactly one transaction: ${JSON.stringify(concurrentUndos)}`);
+  }
+  const concurrentRedos = await Promise.all([
+    rawJson("/api/redo", { method: "POST", body: "{}" }),
+    rawJson("/api/redo", { method: "POST", body: "{}" }),
+  ]);
+  if (
+    concurrentRedos.filter((result) => result.status === 200).length !== 1
+    || concurrentRedos.filter((result) => result.status === 409 && result.payload.code === "NOTHING_TO_REDO").length !== 1
+  ) {
+    throw new Error(`Concurrent Redo requests did not replay exactly one transaction: ${JSON.stringify(concurrentRedos)}`);
+  }
+  await json("/api/undo", { method: "POST", body: "{}" });
+  const concurrentCleanupSource = await readFile(resolve(liveRoot, "src/Card.tsx"), "utf8");
+  const temporaryWriteResidue = (await readdir(resolve(liveRoot, "src")))
+    .filter((name) => name.includes(".vcc-") && name.endsWith(".tmp"));
+  if (
+    !concurrentCleanupSource.includes('className="probe flex p-4 gap-4 items-start justify-start rounded-lg bg-white text-base"')
+    || temporaryWriteResidue.length > 0
+  ) {
+    throw new Error(`Concurrent transaction cleanup was incomplete: ${JSON.stringify({ temporaryWriteResidue })}`);
+  }
+  const stateAfterConcurrentCleanup = await json("/api/state");
+  liveElement = stateAfterConcurrentCleanup.model.elements.find((element) => element.className?.includes("probe"));
   const liveWrite = await json("/api/style", {
     method: "POST",
     body: JSON.stringify({
@@ -3352,6 +3433,9 @@ server.listen(port, "127.0.0.1");
       "live-radius-running-preview-style",
       "live-static-gap-color-font-alignment-writeback",
       "live-multi-property-atomic-writeback",
+      "live-concurrent-write-serialization",
+      "live-concurrent-undo-redo-serialization",
+      "live-unique-atomic-temporary-files",
       "live-component-impact-index",
       "live-parent-layout-ownership",
       "live-prop-cva-token-ownership-classification",

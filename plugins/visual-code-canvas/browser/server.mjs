@@ -1,7 +1,8 @@
 import { watch } from "node:fs";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { access, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { access, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -336,10 +337,64 @@ async function normalizeLaunchSelection(input) {
   };
 }
 
-async function writeAtomically(filePath, source) {
-  const temporaryPath = `${filePath}.vcc-${process.pid}.tmp`;
-  await writeFile(temporaryPath, source, "utf8");
-  await rename(temporaryPath, filePath);
+async function writeAtomically(filePath, source, { expectedHash = null } = {}) {
+  const temporaryPath = `${filePath}.vcc-${process.pid}-${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, source, "utf8");
+    if (expectedHash) {
+      const currentSource = await readFile(filePath, "utf8");
+      if (hashSource(currentSource) !== expectedHash) {
+        throw errorWithStatus(
+          "源码已在事务提交前发生变化，服务器未覆盖外部内容。",
+          409,
+          "SOURCE_CONFLICT",
+        );
+      }
+    }
+    await rename(temporaryPath, filePath);
+  } finally {
+    await rm(temporaryPath, { force: true }).catch(() => {});
+  }
+}
+
+function enqueueMutation(context, operation) {
+  const queued = context.mutationQueue.then(
+    () => operation(),
+    () => operation(),
+  );
+  context.mutationQueue = queued.then(
+    () => undefined,
+    () => undefined,
+  );
+  return queued;
+}
+
+function queueExternalLiveReconciliation(context, relativePath) {
+  const normalized = normalizeRelativePath(relativePath);
+  if (!normalized) return;
+  if (context.serverOwnedWritePaths.has(normalized)) {
+    context.deferredServerOwnedWritePaths.add(normalized);
+    return;
+  }
+  const expectedRuntime = context.projectRuntime;
+  const expectedProjectDir = context.projectDir;
+  enqueueMutation(context, async () => {
+    if (
+      context.mode !== "live"
+      || context.projectRuntime !== expectedRuntime
+      || context.projectDir !== expectedProjectDir
+    ) {
+      return;
+    }
+    await reconcileExternalLiveChange(context, normalized);
+  }).catch((error) => {
+    broadcast(context, {
+      type: "source-error",
+      sourcePath: normalized,
+      mappingInvalidated: true,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 function transactionFiles(transaction, fixturePath = null) {
@@ -380,10 +435,20 @@ function beginServerOwnedLiveWrite(context, sourcePaths) {
   return () => {
     if (released) return;
     released = true;
+    const deferredPaths = [];
     for (const sourcePath of paths) {
       const count = context.serverOwnedWritePaths.get(sourcePath) || 0;
-      if (count <= 1) context.serverOwnedWritePaths.delete(sourcePath);
-      else context.serverOwnedWritePaths.set(sourcePath, count - 1);
+      if (count <= 1) {
+        context.serverOwnedWritePaths.delete(sourcePath);
+        if (context.deferredServerOwnedWritePaths.delete(sourcePath)) {
+          deferredPaths.push(sourcePath);
+        }
+      } else {
+        context.serverOwnedWritePaths.set(sourcePath, count - 1);
+      }
+    }
+    for (const sourcePath of deferredPaths) {
+      queueExternalLiveReconciliation(context, sourcePath);
     }
   };
 }
@@ -411,12 +476,16 @@ async function writeTransactionSnapshot(context, files, targetSourceKey, rollbac
     const written = [];
     try {
       for (const file of files) {
-        await writeAtomically(file.filePath, file[targetSourceKey]);
+        await writeAtomically(file.filePath, file[targetSourceKey], {
+          expectedHash: hashSource(file[rollbackSourceKey]),
+        });
         written.push(file);
       }
     } catch (error) {
       for (const file of [...written].reverse()) {
-        await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
+        await writeAtomically(file.filePath, file[rollbackSourceKey], {
+          expectedHash: hashSource(file[targetSourceKey]),
+        }).catch(() => {});
       }
       throw error;
     }
@@ -425,12 +494,63 @@ async function writeTransactionSnapshot(context, files, targetSourceKey, rollbac
       for (const file of files) await syncLiveSourceFile(context.projectRuntime, file.sourcePath);
     } catch (error) {
       for (const file of [...files].reverse()) {
-        await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
+        await writeAtomically(file.filePath, file[rollbackSourceKey], {
+          expectedHash: hashSource(file[targetSourceKey]),
+        }).catch(() => {});
       }
       for (const file of files) {
         await syncLiveSourceFile(context.projectRuntime, file.sourcePath).catch(() => {});
       }
       throw error;
+    }
+    const verified = [];
+    for (const file of files) {
+      const currentSource = await readFile(file.filePath, "utf8");
+      verified.push({
+        ...file,
+        currentHash: hashSource(currentSource),
+        expectedHash: hashSource(file[targetSourceKey]),
+      });
+    }
+    const conflicted = verified.filter((file) => file.currentHash !== file.expectedHash);
+    if (conflicted.length > 0) {
+      for (const file of verified.filter((candidate) => candidate.currentHash === candidate.expectedHash)) {
+        const latestSource = await readFile(file.filePath, "utf8");
+        if (hashSource(latestSource) === file.expectedHash) {
+          await writeAtomically(file.filePath, file[rollbackSourceKey], {
+            expectedHash: file.expectedHash,
+          });
+        }
+      }
+      for (const file of files) {
+        await syncLiveSourceFile(context.projectRuntime, file.sourcePath).catch((error) => {
+          broadcast(context, {
+            type: "source-error",
+            sourcePath: file.sourcePath,
+            mappingInvalidated: true,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      context.undoStack.length = 0;
+      context.redoStack.length = 0;
+      context.revision += 1;
+      context.lastChangeOrigin = "external";
+      broadcast(context, {
+        type: "source-changed",
+        origin: "external",
+        sourcePaths: conflicted.map((file) => file.sourcePath),
+        revision: context.revision,
+        mappingRevision: context.projectRuntime.sourceWorkspace?.mappingRevision,
+        mappingInvalidated: true,
+        conflictDuringServerWrite: true,
+      });
+      throw errorWithStatus(
+        "服务器写入期间检测到外部保存，事务已停止且未覆盖外部内容。",
+        409,
+        "SOURCE_CONFLICT",
+        { sourcePaths: conflicted.map((file) => file.sourcePath) },
+      );
     }
   } finally {
     releaseServerOwnedWrite();
@@ -660,7 +780,14 @@ function watchFixture(context) {
   const watcher = watch(watchedDirectory, { persistent: false }, (_eventType, fileName) => {
     if (fileName && String(fileName) !== watchedName) return;
     clearTimeout(timer);
-    timer = setTimeout(() => reconcileExternalChange(context), 60);
+    timer = setTimeout(() => {
+      enqueueMutation(context, () => reconcileExternalChange(context)).catch((error) => {
+        broadcast(context, {
+          type: "source-error",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, 60);
   });
   return {
     close() {
@@ -673,7 +800,10 @@ function watchFixture(context) {
 async function reconcileExternalLiveChange(context, relativePath) {
   if (context.mode !== "live" || !context.projectRuntime?.sourceWorkspace) return;
   const normalized = normalizeRelativePath(relativePath);
-  if (context.serverOwnedWritePaths.has(normalized)) return;
+  if (context.serverOwnedWritePaths.has(normalized)) {
+    context.deferredServerOwnedWritePaths.add(normalized);
+    return;
+  }
   const currentEntry = context.projectRuntime.sourceWorkspace.files.get(normalized);
   try {
     const sourcePath = resolve(context.projectDir, normalized);
@@ -848,7 +978,7 @@ function watchLiveProject(context) {
     clearTimeout(timers.get(normalized));
     timers.set(normalized, setTimeout(() => {
       timers.delete(normalized);
-      reconcileExternalLiveChange(context, normalized);
+      queueExternalLiveReconciliation(context, normalized);
     }, 80));
   };
   const registerWatcher = (directory, options, toRelativePath) => {
@@ -915,6 +1045,8 @@ async function switchFixtureProject(context, projectDir) {
   context.fixtureRelativePath = relative(resolvedProjectDir, fixturePath);
   context.undoStack.length = 0;
   context.redoStack.length = 0;
+  context.serverOwnedWritePaths.clear();
+  context.deferredServerOwnedWritePaths.clear();
   context.revision += 1;
   context.lastHash = hashSource(source);
   context.lastChangeOrigin = "project";
@@ -963,6 +1095,8 @@ async function switchLiveProject(context, selection) {
   if (!context.pages.length) context.pages = [{ id: "live-root", title: "Home", route: "/", routeKind: "runtime", navigable: true }];
   context.undoStack.length = 0;
   context.redoStack.length = 0;
+  context.serverOwnedWritePaths.clear();
+  context.deferredServerOwnedWritePaths.clear();
   context.revision += 1;
   context.lastHash = null;
   context.lastChangeOrigin = "project";
@@ -1117,7 +1251,7 @@ async function applyFixtureChanges(context, body) {
   }
 
   const afterHash = hashSource(nextSource);
-  await writeAtomically(context.fixturePath, nextSource);
+  await writeAtomically(context.fixturePath, nextSource, { expectedHash: beforeHash });
   context.lastHash = afterHash;
   context.lastChangeOrigin = "canvas";
   context.revision += 1;
@@ -1460,19 +1594,14 @@ async function applyLiveChanges(context, body) {
   }
 
   const afterHash = hashSource(afterSource);
-  const releaseServerOwnedWrite = beginServerOwnedLiveWrite(context, [sourcePath]);
-  try {
-    await writeAtomically(filePath, afterSource);
-    try {
-      await syncLiveSourceFile(context.projectRuntime, sourcePath);
-    } catch (error) {
-      await writeAtomically(filePath, beforeSource);
-      await syncLiveSourceFile(context.projectRuntime, sourcePath).catch(() => {});
-      throw error;
-    }
-  } finally {
-    releaseServerOwnedWrite();
-  }
+  await writeTransactionSnapshot(context, [{
+    filePath,
+    sourcePath,
+    beforeSource,
+    afterSource,
+    beforeHash,
+    afterHash,
+  }], "afterSource", "beforeSource");
   context.lastChangeOrigin = "canvas";
   context.revision += 1;
   const transaction = {
@@ -1667,7 +1796,8 @@ function createRequestHandler(context) {
       }
 
       if (request.method === "POST" && (url.pathname === "/api/style" || url.pathname === "/api/styles")) {
-        const result = await applyChanges(context, await readJsonBody(request));
+        const body = await readJsonBody(request);
+        const result = await enqueueMutation(context, () => applyChanges(context, body));
         sendJson(response, 200, { ...result.state, changes: result.changes });
         return;
       }
@@ -1677,34 +1807,38 @@ function createRequestHandler(context) {
         if (typeof body.projectDir !== "string" || !body.projectDir.trim()) {
           throw errorWithStatus("projectDir is required.");
         }
-        sendJson(response, 200, await switchProject(context, {
+        sendJson(response, 200, await enqueueMutation(context, () => switchProject(context, {
           projectDir: body.projectDir.trim(),
           projectRoot: typeof body.projectRoot === "string" ? body.projectRoot.trim() : undefined,
           selectedPath: typeof body.selectedPath === "string" ? body.selectedPath.trim() : undefined,
           selectionKind: typeof body.selectionKind === "string" ? body.selectionKind : undefined,
-        }));
+        })));
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/project/pick") {
-        const projectDir = await pickProjectDirectory();
-        sendJson(response, 200, await switchProject(context, projectDir));
+        sendJson(response, 200, await enqueueMutation(context, async () => {
+          const projectDir = await pickProjectDirectory();
+          return switchProject(context, projectDir);
+        }));
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/project/pick-html") {
-        const selectedPath = await pickHtmlFile();
-        sendJson(response, 200, await switchProject(context, selectedPath));
+        sendJson(response, 200, await enqueueMutation(context, async () => {
+          const selectedPath = await pickHtmlFile();
+          return switchProject(context, selectedPath);
+        }));
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/undo") {
-        sendJson(response, 200, await undo(context));
+        sendJson(response, 200, await enqueueMutation(context, () => undo(context)));
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/redo") {
-        sendJson(response, 200, await redo(context));
+        sendJson(response, 200, await enqueueMutation(context, () => redo(context)));
         return;
       }
 
@@ -1822,7 +1956,9 @@ export async function startVisualCodeCanvasBrowser({
     redoStack: [],
     revision: 0,
     transactionCounter: 0,
+    mutationQueue: Promise.resolve(),
     serverOwnedWritePaths: new Map(),
+    deferredServerOwnedWritePaths: new Set(),
     lastHash: initialHash,
     lastChangeOrigin: "initial",
     eventClients: new Set(),
