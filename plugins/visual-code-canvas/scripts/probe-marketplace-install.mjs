@@ -43,6 +43,12 @@ const failures = [];
 const pluginEntry = marketplace.plugins?.find((entry) => entry.name === "visual-code-canvas");
 const lockRoot = lockfile.packages?.[""];
 const mcpServer = mcpConfig.mcpServers?.visual_code_canvas_mcp;
+const lockedDependencies = {
+  extApps: lockfile.packages?.["node_modules/@modelcontextprotocol/ext-apps"]?.version,
+  mcpSdk: lockfile.packages?.["node_modules/@modelcontextprotocol/sdk"]?.version,
+  honoNodeServer: lockfile.packages?.["node_modules/@hono/node-server"]?.version,
+  fastUri: lockfile.packages?.["node_modules/fast-uri"]?.version,
+};
 
 if (marketplace.name !== expectedMarketplace) {
   failures.push(`marketplace name must be ${expectedMarketplace}`);
@@ -82,6 +88,16 @@ if (manifest.name !== packageJson.name || manifest.name !== pluginEntry?.name) {
 }
 if (packageJson.engines?.node !== ">=20" || lockRoot?.engines?.node !== ">=20") {
   failures.push("Node.js >=20 requirement must be recorded in package and lockfile");
+}
+if (
+  packageJson.overrides?.["@hono/node-server"] !== "2.0.12"
+  || packageJson.overrides?.["fast-uri"] !== "3.1.4"
+  || lockedDependencies.extApps !== "1.7.5"
+  || lockedDependencies.mcpSdk !== "1.30.0"
+  || lockedDependencies.honoNodeServer !== "2.0.12"
+  || lockedDependencies.fastUri !== "3.1.4"
+) {
+  failures.push("known-safe MCP and URI dependency versions must remain locked");
 }
 if (
   mcpServer?.command !== "node"
@@ -137,5 +153,6 @@ process.stdout.write(`${JSON.stringify({
   version: manifest.version,
   sourcePath: pluginEntry.source.path,
   node: packageJson.engines.node,
+  lockedDependencies,
   lifecycleCommandsDocumented: requiredReadmeMarkers.length,
 }, null, 2)}\n`);
