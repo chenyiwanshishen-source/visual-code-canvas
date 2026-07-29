@@ -224,12 +224,22 @@ try {
     && !/<span class="[^"]*rounded-\[20px\][^"]*"[^>]*>[\s\S]{0,500}11\.01%/.test(html)
   ));
   const componentUndone = await requestJson("/api/undo", { method: "POST", body: "{}" });
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
+  const componentUndoSettled = await requestJson("/api/state");
+  const componentDefinitionAfterUndo = await readFile(badgeDefinitionPath, "utf8");
+  const componentCallsiteAfterUndo = await readFile(badgeCallsitePath, "utf8");
   if (
-    await readFile(badgeDefinitionPath, "utf8") !== originalBadgeDefinitionSource
-    || await readFile(badgeCallsitePath, "utf8") !== originalBadgeCallsiteSource
+    componentDefinitionAfterUndo !== originalBadgeDefinitionSource
+    || componentCallsiteAfterUndo !== originalBadgeCallsiteSource
     || !componentUndone.canRedo
+    || !componentUndoSettled.canRedo
   ) {
-    throw new Error("TailAdmin component callsite Undo did not restore both exact source files.");
+    throw new Error(`TailAdmin component callsite Undo did not restore both exact source files: ${JSON.stringify({
+      definitionRestored: componentDefinitionAfterUndo === originalBadgeDefinitionSource,
+      callsiteRestored: componentCallsiteAfterUndo === originalBadgeCallsiteSource,
+      canRedo: componentUndone.canRedo,
+      canRedoAfterWatcherSettlement: componentUndoSettled.canRedo,
+    })}`);
   }
   const componentRedone = await requestJson("/api/redo", { method: "POST", body: "{}" });
   if (

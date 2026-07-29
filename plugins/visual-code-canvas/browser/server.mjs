@@ -363,6 +363,31 @@ function aggregateTransactionHash(files, hashKey) {
     .join("\n"));
 }
 
+function beginServerOwnedLiveWrite(context, sourcePaths) {
+  if (context.mode !== "live") return () => {};
+  const paths = [...new Set(
+    sourcePaths
+      .map((sourcePath) => normalizeRelativePath(sourcePath))
+      .filter(Boolean),
+  )];
+  for (const sourcePath of paths) {
+    context.serverOwnedWritePaths.set(
+      sourcePath,
+      (context.serverOwnedWritePaths.get(sourcePath) || 0) + 1,
+    );
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const sourcePath of paths) {
+      const count = context.serverOwnedWritePaths.get(sourcePath) || 0;
+      if (count <= 1) context.serverOwnedWritePaths.delete(sourcePath);
+      else context.serverOwnedWritePaths.set(sourcePath, count - 1);
+    }
+  };
+}
+
 async function currentTransactionHash(transaction, fixturePath = null) {
   const files = transactionFiles(transaction, fixturePath);
   const current = [];
@@ -378,29 +403,37 @@ async function currentTransactionHash(transaction, fixturePath = null) {
 }
 
 async function writeTransactionSnapshot(context, files, targetSourceKey, rollbackSourceKey) {
-  const written = [];
+  const releaseServerOwnedWrite = beginServerOwnedLiveWrite(
+    context,
+    files.map((file) => file.sourcePath),
+  );
   try {
-    for (const file of files) {
-      await writeAtomically(file.filePath, file[targetSourceKey]);
-      written.push(file);
+    const written = [];
+    try {
+      for (const file of files) {
+        await writeAtomically(file.filePath, file[targetSourceKey]);
+        written.push(file);
+      }
+    } catch (error) {
+      for (const file of [...written].reverse()) {
+        await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
+      }
+      throw error;
     }
-  } catch (error) {
-    for (const file of [...written].reverse()) {
-      await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
+    if (context.mode !== "live") return;
+    try {
+      for (const file of files) await syncLiveSourceFile(context.projectRuntime, file.sourcePath);
+    } catch (error) {
+      for (const file of [...files].reverse()) {
+        await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
+      }
+      for (const file of files) {
+        await syncLiveSourceFile(context.projectRuntime, file.sourcePath).catch(() => {});
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (context.mode !== "live") return;
-  try {
-    for (const file of files) await syncLiveSourceFile(context.projectRuntime, file.sourcePath);
-  } catch (error) {
-    for (const file of [...files].reverse()) {
-      await writeAtomically(file.filePath, file[rollbackSourceKey]).catch(() => {});
-    }
-    for (const file of files) {
-      await syncLiveSourceFile(context.projectRuntime, file.sourcePath).catch(() => {});
-    }
-    throw error;
+  } finally {
+    releaseServerOwnedWrite();
   }
 }
 
@@ -640,6 +673,7 @@ function watchFixture(context) {
 async function reconcileExternalLiveChange(context, relativePath) {
   if (context.mode !== "live" || !context.projectRuntime?.sourceWorkspace) return;
   const normalized = normalizeRelativePath(relativePath);
+  if (context.serverOwnedWritePaths.has(normalized)) return;
   const currentEntry = context.projectRuntime.sourceWorkspace.files.get(normalized);
   try {
     const sourcePath = resolve(context.projectDir, normalized);
@@ -1426,13 +1460,18 @@ async function applyLiveChanges(context, body) {
   }
 
   const afterHash = hashSource(afterSource);
-  await writeAtomically(filePath, afterSource);
+  const releaseServerOwnedWrite = beginServerOwnedLiveWrite(context, [sourcePath]);
   try {
-    await syncLiveSourceFile(context.projectRuntime, sourcePath);
-  } catch (error) {
-    await writeAtomically(filePath, beforeSource);
-    await syncLiveSourceFile(context.projectRuntime, sourcePath).catch(() => {});
-    throw error;
+    await writeAtomically(filePath, afterSource);
+    try {
+      await syncLiveSourceFile(context.projectRuntime, sourcePath);
+    } catch (error) {
+      await writeAtomically(filePath, beforeSource);
+      await syncLiveSourceFile(context.projectRuntime, sourcePath).catch(() => {});
+      throw error;
+    }
+  } finally {
+    releaseServerOwnedWrite();
   }
   context.lastChangeOrigin = "canvas";
   context.revision += 1;
@@ -1783,6 +1822,7 @@ export async function startVisualCodeCanvasBrowser({
     redoStack: [],
     revision: 0,
     transactionCounter: 0,
+    serverOwnedWritePaths: new Map(),
     lastHash: initialHash,
     lastChangeOrigin: "initial",
     eventClients: new Set(),
