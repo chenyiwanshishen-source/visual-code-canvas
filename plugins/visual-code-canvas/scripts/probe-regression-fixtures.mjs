@@ -80,12 +80,12 @@ try {
       commit: expectedNextlyCommit,
       patchApplies: true,
       addedRoutes: expectedRoutes.length,
-      localChangesPreserved: nextlyLocalStatus.split("\n").filter(Boolean).length,
+      callerWorkingTreeEntries: nextlyLocalStatus.split("\n").filter(Boolean).length,
     },
     tailadmin: {
       commit: expectedTailadminCommit,
       portableBaseline: "clean-upstream",
-      localChangesPreserved: tailadminLocalStatus.split("\n").filter(Boolean).length,
+      callerWorkingTreeEntries: tailadminLocalStatus.split("\n").filter(Boolean).length,
     },
   }, null, 2)}\n`);
 } finally {
