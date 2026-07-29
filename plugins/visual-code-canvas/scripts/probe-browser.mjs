@@ -12,6 +12,7 @@ import {
   bridgeSource,
   runtimeInstancePathMatches,
   runtimeTextRangesFromChildNodes,
+  visualFreezeReleaseReady,
 } from "../browser/lib/live-instrumentation.mjs";
 import { createStylePreviewSessionController } from "../browser/lib/runtime-selection.mjs";
 import {
@@ -24,8 +25,13 @@ import { normalizeCssColorToHex } from "../browser/public/color-utils.js";
 import {
   PREVIEW_STYLE_PROPERTY_NAMES,
   rebaseTextSelectionTarget,
+  runtimePropertiesForRevision,
+  runtimeSnapshotMatchesRevision,
+  sameRuntimeProperties,
   targetKindForProperty,
 } from "../browser/public/selection-targets.js";
+import { stripVccControlParams } from "../browser/public/url-utils.js";
+import { createVisualFreezeMutex } from "../browser/public/visual-freeze-lifecycle.js";
 import {
   instrumentLiveSource,
   parseLiveSourceModel,
@@ -38,6 +44,35 @@ import {
   parseTailwindEditContext,
   publicPropertyProtocol,
 } from "../browser/lib/property-protocol.mjs";
+
+const freezeMutexProbe = createVisualFreezeMutex();
+const releaseInitialFreeze = await freezeMutexProbe.acquire();
+let secondFreezeAcquired = false;
+let thirdFreezeAcquired = false;
+const acquireSecondFreeze = freezeMutexProbe.acquire().then((release) => {
+  secondFreezeAcquired = true;
+  return release;
+});
+const acquireThirdFreeze = freezeMutexProbe.acquire().then((release) => {
+  thirdFreezeAcquired = true;
+  return release;
+});
+await Promise.resolve();
+if (secondFreezeAcquired || thirdFreezeAcquired) {
+  throw new Error("Visual freeze mutex did not block queued writers behind the active transaction.");
+}
+releaseInitialFreeze();
+const releaseSecondFreeze = await acquireSecondFreeze;
+await Promise.resolve();
+if (!secondFreezeAcquired || thirdFreezeAcquired) {
+  throw new Error("Visual freeze lifecycle allowed multiple queued writers to acquire concurrently.");
+}
+releaseSecondFreeze();
+const releaseThirdFreeze = await acquireThirdFreeze;
+if (!thirdFreezeAcquired) {
+  throw new Error("Visual freeze lifecycle did not preserve queued writer serialization.");
+}
+releaseThirdFreeze();
 
 const root = await mkdtemp(resolve(tmpdir(), "visual-code-canvas-m1-"));
 const fixturePath = resolve(root, FIXTURE_RELATIVE_PATH);
@@ -62,9 +97,106 @@ for (const [input, expected] of cssColorCases) {
 if (normalizeCssColorToHex("currentColor") !== null) {
   throw new Error("Unsupported CSS colors must remain outside deterministic editing.");
 }
+const sanitizedLiveUrl = stripVccControlParams(
+  "http://127.0.0.1:4173/details?item=42&__vcc_frame=frame-1&__vcc_reload=revision-2&__vcc_future=reserved#summary",
+);
+if (
+  sanitizedLiveUrl.pathname !== "/details"
+  || sanitizedLiveUrl.search !== "?item=42"
+  || sanitizedLiveUrl.hash !== "#summary"
+) {
+  throw new Error("Live preview URLs must preserve application state while removing every reserved __vcc_* control parameter.");
+}
+const freshRuntimeSelection = {
+  elementId: "card",
+  runtimePropertiesRevision: 7,
+  runtimeProperties: { alignItems: "center", gap: 16 },
+};
+if (
+  runtimePropertiesForRevision(freshRuntimeSelection, "card", 7).gap !== 16
+  || Object.keys(runtimePropertiesForRevision(freshRuntimeSelection, "card", 8)).length !== 0
+  || Object.keys(runtimePropertiesForRevision(freshRuntimeSelection, "other", 7)).length !== 0
+  || !runtimeSnapshotMatchesRevision(7, 7)
+  || runtimeSnapshotMatchesRevision(6, 7)
+  || runtimeSnapshotMatchesRevision(null, 0)
+  || !sameRuntimeProperties({ gap: 16 }, { gap: 16 })
+  || sameRuntimeProperties({ gap: 16 }, { gap: 24 })
+) {
+  throw new Error("Inspector runtime properties must be accepted only for the matching element and source revision.");
+}
 const generatedBridgeSource = bridgeSource();
 if (
+  visualFreezeReleaseReady({
+    now: 5_000,
+    startedAt: 0,
+    lastMutationAt: 0,
+    mutationSeen: false,
+    requireMutation: true,
+    releaseRequestedAt: null,
+  })
+  || visualFreezeReleaseReady({
+    now: 5_000,
+    startedAt: 0,
+    lastMutationAt: 0,
+    mutationSeen: false,
+    requireMutation: true,
+    releaseRequestedAt: 100,
+  })
+  || visualFreezeReleaseReady({
+    now: 1_100,
+    startedAt: 0,
+    lastMutationAt: 1_000,
+    mutationSeen: true,
+    requireMutation: true,
+    releaseRequestedAt: 100,
+  })
+  || !visualFreezeReleaseReady({
+    now: 1_220,
+    startedAt: 0,
+    lastMutationAt: 1_000,
+    mutationSeen: true,
+    requireMutation: true,
+    releaseRequestedAt: 100,
+  })
+  || !visualFreezeReleaseReady({
+    now: 300,
+    startedAt: 0,
+    lastMutationAt: 0,
+    mutationSeen: false,
+    requireMutation: false,
+    releaseRequestedAt: 100,
+  })
+) {
+  throw new Error("Visual freeze release must wait for a required HMR mutation and a quiet window.");
+}
+if (
   !generatedBridgeSource.includes("function normalizeCssColorToHex")
+  || !generatedBridgeSource.includes("function stripVccControlParams")
+  || !generatedBridgeSource.includes("stripVccControlParams(new URL(location.href))")
+  || !generatedBridgeSource.includes('post("vcc:frame-tree", { nodes, runtimeRevision })')
+  || !generatedBridgeSource.includes("function confirmRuntimeRevision(message)")
+  || !generatedBridgeSource.includes("latestRuntimeConfirmationRevision")
+  || !generatedBridgeSource.includes("Math.max(runtimeRevision, revision)")
+  || !generatedBridgeSource.includes('property === "fontFamily"')
+  || !generatedBridgeSource.includes("function beginVisualFreeze(message)")
+  || !generatedBridgeSource.includes("function endVisualFreeze(freezeId")
+  || !generatedBridgeSource.includes("function scheduleVisualFreezeRelease(current)")
+  || !generatedBridgeSource.includes("current.observer = new MutationObserver")
+  || !generatedBridgeSource.includes("visualFreezeReleaseReady({ now, ...current })")
+  || !generatedBridgeSource.includes("const finalNow = performance.now()")
+  || !generatedBridgeSource.includes("visualFreezeReleaseReady({ now: finalNow, ...current })")
+  || !generatedBridgeSource.includes('post("vcc:visual-freeze-ended"')
+  || !generatedBridgeSource.includes('post("vcc:visual-freeze-ready"')
+  || !generatedBridgeSource.includes('event.data?.type === "vcc:begin-visual-freeze"')
+  || !generatedBridgeSource.includes("bodyClone.querySelectorAll")
+  || !generatedBridgeSource.includes('event.data?.type === "vcc:confirm-runtime-revision"')
+  || !generatedBridgeSource.includes('event.data?.type === "vcc:set-initial-runtime-revision"')
+  || !generatedBridgeSource.includes("function syncInteractionModeStyle()")
+  || !generatedBridgeSource.includes('interactionStyle.textContent = \'::selection{background:transparent!important;color:inherit!important}\';')
+  || !generatedBridgeSource.includes('interactionStyle.disabled = interactionMode !== "edit";')
+  || !generatedBridgeSource.includes('interactionMode = event.data.mode === "interact" ? "interact" : "edit";\n      syncInteractionModeStyle();')
+  || generatedBridgeSource.includes("setDocumentDataset(\"vccInteractionMode\"")
+  || generatedBridgeSource.includes("data-vcc-interaction-mode")
   || generatedBridgeSource.includes("match(/[d.]+/g)")
   || !generatedBridgeSource.includes("backgroundColor: normalizeCssColorToHex(computed.backgroundColor)")
   || !generatedBridgeSource.includes("color: normalizeCssColorToHex(computed.color)")
@@ -398,8 +530,34 @@ const selectionTargetModuleSource = await selectionTargetModuleResponse.text();
 if (
   !selectionTargetModuleResponse.ok
   || !selectionTargetModuleSource.includes("export function propertyAppliesToSelectionTarget")
+  || !selectionTargetModuleSource.includes("export function runtimePropertiesForRevision")
 ) {
   throw new Error("The browser server must serve the SelectionTarget module imported by app.js.");
+}
+const designLayerProjectionResponse = await fetch(new URL("/design-layer-projection.js", runtime.url));
+const designLayerProjectionSource = await designLayerProjectionResponse.text();
+if (
+  !designLayerProjectionResponse.ok
+  || !designLayerProjectionSource.includes("export function projectDesignLayers")
+  || !designLayerProjectionSource.includes("merged-text-container")
+) {
+  throw new Error("The browser server must serve DesignLayerProjection/v1.");
+}
+const urlUtilsModuleResponse = await fetch(new URL("/url-utils.js", runtime.url));
+const urlUtilsModuleSource = await urlUtilsModuleResponse.text();
+if (
+  !urlUtilsModuleResponse.ok
+  || !urlUtilsModuleSource.includes("export function stripVccControlParams")
+) {
+  throw new Error("The browser server must serve the reserved control-parameter sanitizer imported by app.js.");
+}
+const visualFreezeLifecycleResponse = await fetch(new URL("/visual-freeze-lifecycle.js", runtime.url));
+const visualFreezeLifecycleSource = await visualFreezeLifecycleResponse.text();
+if (
+  !visualFreezeLifecycleResponse.ok
+  || !visualFreezeLifecycleSource.includes("export function createVisualFreezeMutex")
+) {
+  throw new Error("The browser server must serve the visual freeze lifecycle imported by app.js.");
 }
 const textStyleUtilityResponse = await fetch(new URL("/text-style-utilities.js", runtime.url));
 const textStyleUtilitySource = await textStyleUtilityResponse.text();
@@ -1348,8 +1506,10 @@ try {
   if (
     !pageHtml.includes('id="layerPanel"')
     || !pageHtml.includes('id="navigatorPagesTab"')
-    || !pageHtml.includes('id="navigatorLayersTab"')
+    || !pageHtml.includes('id="navigatorDesignLayersTab"')
+    || !pageHtml.includes('id="navigatorSourceLayersTab"')
     || !pageHtml.includes('id="navigatorPageList"')
+    || !pageHtml.includes('id="designLayerTree"')
     || !pageHtml.includes('id="layerTree"')
     || !pageHtml.includes('id="localHierarchy"')
     || !pageHtml.includes('data-interaction-mode="interact"')
@@ -1362,7 +1522,7 @@ try {
     || !pageHtml.includes('id="readOnlySourceList"')
     || !pageHtml.includes("不会写入代码")
   ) {
-    throw new Error("Interaction/edit mode or the source-layer navigation surfaces were not bundled.");
+    throw new Error("Interaction/edit mode or the page/design/source navigation surfaces were not bundled.");
   }
   if (
     pageHtml.includes("影响对象")
@@ -1396,6 +1556,9 @@ try {
   )?.[0] || "";
   const handleFrameMessageSource = appSource.match(
     /function handleFrameMessage\(event\) \{[\s\S]*?\n\}\n\nfunction elementForSelection/,
+  )?.[0] || "";
+  const previewUrlSource = appSource.match(
+    /function previewUrl\(group, frame\) \{[\s\S]*?\n\}\n\nfunction frameBreakpointBuffer/,
   )?.[0] || "";
   const elementReadOnlySourceBranch = readOnlySourceRenderer.match(
     /if \(!textSelected\) \{[\s\S]*?\n    return;\n  \}/,
@@ -1451,11 +1614,50 @@ try {
     || !appSource.includes("route !== canvas.expandedPageRouteContext")
     || !appSource.includes("dynamic route templates") && !appSource.includes("动态路由模板")
     || !appSource.includes("function lockActiveInteractionRoute()")
+    || !appSource.includes("function sameFrameRoute(left, right)")
+    || !appSource.includes("runtimePropertiesForRevision(")
+    || !appSource.includes("runtimeSnapshotMatchesRevision(")
+    || !appSource.includes("runtimePropertiesRevision")
+    || !appSource.includes("frameTreeRevisions: new Map()")
+    || !appSource.includes('type: "vcc:confirm-runtime-revision"')
+    || !appSource.includes('type: "vcc:set-initial-runtime-revision"')
+    || !appSource.includes("async function beginVisualFreezeInFrames()")
+    || !appSource.includes("function endVisualFreezeInFrames(freezeId, {")
+    || !appSource.includes('data.type === "vcc:visual-freeze-ready"')
+    || !appSource.includes('data.type === "vcc:visual-freeze-ended"')
+    || !appSource.includes("const releaseMutex = await canvas.visualFreezeMutex.acquire()")
+    || !appSource.includes("visualFreezeLifecycle: null")
+    || !appSource.includes("visualFreezeMutex: createVisualFreezeMutex()")
+    || !appSource.includes('import { createVisualFreezeMutex } from "./visual-freeze-lifecycle.js";')
+    || !appSource.includes("immediate: true")
+    || !applyPropertySource.includes("await beginVisualFreezeInFrames()")
+    || !applyPropertySource.includes("endVisualFreezeInFrames(visualFreezeId)")
+    || !appSource.includes('const visualFreezeId = await beginVisualFreezeInFrames();\n    let next;\n    try {\n      next = await requestJson("/api/undo"')
+    || !appSource.includes('const visualFreezeId = await beginVisualFreezeInFrames();\n    let next;\n    try {\n      next = await requestJson("/api/redo"')
+    || !appSource.includes("async function applyAbsoluteMove(data)")
+    || !appSource.includes("async function applyGapDrag(data)")
+    || !handleFrameMessageSource.includes("canvas.selection.runtimeProperties = nextRuntimeProperties")
+    || !handleFrameMessageSource.includes("canvas.selection.runtimePropertiesRevision = runtimeRevision")
+    || !previewUrlSource.includes("stripVccControlParams(")
+    || previewUrlSource.includes('searchParams.set("__vcc_')
     || !appSource.includes("function frameEntryForMessage(event)")
     || !appSource.includes('type: "vcc:navigate-history"')
     || !appSource.includes("frame.browsingRoute")
     || !appSource.includes('type: "vcc:focus-selection"')
     || !appSource.includes("function renderLayerNavigator()")
+    || !appSource.includes('import { projectDesignLayers } from "./design-layer-projection.js";')
+    || !appSource.includes("function designLayerNodes(sourceLayerNodes = selectionLayerNodes())")
+    || !appSource.includes("function renderLayerTree({ treeElement, frameLabelElement, nodes, view })")
+    || !appSource.includes('setNavigatorTab("design")')
+    || !appSource.includes('setNavigatorTab("source")')
+    || !appSource.includes("function preferredLayerInstance(ownerNode)")
+    || !appSource.includes('canvas.expandedLayers.add(`design:${id}`)')
+    || !appSource.includes("function sourceProjectionAvailable(server = canvas.server)")
+    || !appSource.includes("elements.navigatorDesignLayersTab.disabled = !projectionAvailable")
+    || !appSource.includes("elements.navigatorSourceLayersTab.disabled = !projectionAvailable")
+    || !appSource.includes('elements.writeStatus.textContent = "等待修改"')
+    || !appSource.includes("lastChange.targetId === canvas.selection.targetId")
+    || !appSource.includes("lastChange.targetKind === canvas.selection.targetKind")
     || !appSource.includes("function renderLocalHierarchy()")
     || !appSource.includes("function requireEditMode()")
     || !appSource.includes("function requireSourceServiceOnline()")
@@ -1885,6 +2087,8 @@ try {
     blurRaceText.revision !== text.revision + 1
     || blurRaceText.changes?.[0]?.beforeToken !== "Docs"
     || blurRaceText.changes?.[0]?.afterToken !== "查看文档 QA"
+    || blurRaceText.lastTransaction?.changes?.[0]?.targetId !== frozenTextTarget.targetId
+    || blurRaceText.lastTransaction?.changes?.[0]?.targetKind !== "text"
     || !blurRaceText.source.includes(">查看文档 QA</a>")
     || !blurRacePreview.ok
     || !blurRacePreviewHtml.includes(">查看文档 QA</a>")
@@ -2576,6 +2780,10 @@ server.listen(port, "127.0.0.1");
     || !liveBridgeSource.includes("__VCC_GEOMETRY_DEBUG__")
     || !liveBridgeSource.includes('document.fonts?.addEventListener?.("loadingdone", schedule)')
     || !liveBridgeSource.includes('let selectionMutationReady = document.readyState === "complete"')
+    || !liveBridgeSource.includes("function syncInteractionModeStyle()")
+    || !liveBridgeSource.includes('interactionStyle.disabled = interactionMode !== "edit";')
+    || liveBridgeSource.includes("setDocumentDataset(\"vccInteractionMode\"")
+    || liveBridgeSource.includes("data-vcc-interaction-mode")
     || !liveBridgeSource.includes('pendingSelectionMutation = {')
     || !liveBridgeSource.includes('addEventListener("load", enableSelectionMutation, { once: true })')
     || !liveBridgeSource.includes('interactionMode !== "edit"')
@@ -3025,15 +3233,19 @@ server.listen(port, "127.0.0.1");
       "interaction-edit-mode-switch",
       "interaction-route-capture-bridge",
       "interaction-route-lock-on-edit",
+      "live-route-control-param-sanitization",
+      "live-runtime-property-revision-guard",
       "interaction-history-navigation-controls",
       "interaction-external-navigation-guard",
       "next-app-route-discovery",
-      "navigator-pages-layers-tabs",
+      "navigator-pages-design-source-tabs",
       "navigator-parent-child-route-tree",
       "navigator-route-tree-expand-collapse",
       "static-page-five-frame-switch",
       "dynamic-route-template-read-only",
       "active-frame-source-layer-tree",
+      "design-layer-projection-v1",
+      "design-source-shared-selection-target",
       "layer-tree-exact-text-target-range-selection",
       "element-target-readonly-accessible-name-source",
       "text-target-readonly-typography-source",

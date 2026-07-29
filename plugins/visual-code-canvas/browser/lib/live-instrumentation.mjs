@@ -13,6 +13,7 @@ import {
   PREVIEW_STYLE_PROPERTY_NAMES,
   targetKindForProperty,
 } from "../public/selection-targets.js";
+import { stripVccControlParams } from "../public/url-utils.js";
 import {
   LIVE_EDITABLE_PROPERTIES,
   PROPERTY_REGISTRY,
@@ -76,6 +77,21 @@ async function collectJsxFiles(root, current = root, result = []) {
   return result;
 }
 
+export function visualFreezeReleaseReady({
+  now,
+  startedAt,
+  lastMutationAt,
+  mutationSeen,
+  requireMutation,
+  releaseRequestedAt,
+}) {
+  if (releaseRequestedAt == null) return false;
+  const minimumElapsed = now - startedAt >= 250;
+  const mutationConfirmed = !requireMutation || mutationSeen;
+  const mutationQuiet = !mutationSeen || now - lastMutationAt >= 220;
+  return minimumElapsed && mutationConfirmed && mutationQuiet;
+}
+
 export function bridgeSource() {
   return `(() => {
   ${canvasGeometryRuntimeSource()}
@@ -84,6 +100,8 @@ export function bridgeSource() {
   const createStylePreviewSessionController = ${createStylePreviewSessionController.toString()};
   const previewStyleProperties = new Set(${JSON.stringify(PREVIEW_STYLE_PROPERTY_NAMES)});
   const normalizeCssColorToHex = ${normalizeCssColorToHex.toString()};
+  const stripVccControlParams = ${stripVccControlParams.toString()};
+  const visualFreezeReleaseReady = ${visualFreezeReleaseReady.toString()};
   if (window.__VCC_LIVE_BRIDGE__) return;
   window.__VCC_LIVE_BRIDGE__ = true;
   let frameId = new URL(location.href).searchParams.get("__vcc_frame") || "live-frame";
@@ -102,6 +120,9 @@ export function bridgeSource() {
   let framePan = null;
   let frameTreeTimer = null;
   let frameTreeSignature = "";
+  let runtimeRevision = null;
+  let latestRuntimeConfirmationRevision = null;
+  let visualFreeze = null;
   let navigationSignature = "";
   const previewSettlements = new Map();
   const stylePreviewSessions = createStylePreviewSessionController();
@@ -111,15 +132,20 @@ export function bridgeSource() {
   style.textContent = [
     '[data-vcc-source-id]{transition:outline-color .12s ease,box-shadow .12s ease}',
     '[data-vcc-live-hover="true"]{outline:1px solid #60a5fa!important;outline-offset:2px}',
-    'html[data-vcc-interaction-mode="edit"] ::selection{background:transparent!important;color:inherit!important}',
+    '[data-vcc-visual-freeze]{position:fixed!important;inset:0!important;z-index:2147483646!important;overflow:hidden!important;pointer-events:none!important;contain:strict!important}',
     'html[data-vcc-space-pan="true"],html[data-vcc-space-pan="true"] *{cursor:grab!important}',
     'html[data-vcc-frame-panning="true"],html[data-vcc-frame-panning="true"] *{cursor:grabbing!important}',
   ].join("");
+  const interactionStyle = document.createElement("style");
+  interactionStyle.dataset.vccInteractionStyle = "true";
+  interactionStyle.textContent = '::selection{background:transparent!important;color:inherit!important}';
+  interactionStyle.disabled = interactionMode !== "edit";
 
   function mountBridgeStyle() {
     const target = document.head || document.documentElement;
     if (!target) return false;
     if (!style.isConnected) target.append(style);
+    if (!interactionStyle.isConnected) target.append(interactionStyle);
     return true;
   }
 
@@ -142,9 +168,144 @@ export function bridgeSource() {
     parent.postMessage({ type, frameId, ...payload }, "*");
   }
 
+  function removeVisualFreeze(current) {
+    if (visualFreeze !== current) return;
+    visualFreeze = null;
+    clearTimeout(current.timeout);
+    clearTimeout(current.releaseTimer);
+    current.observer?.disconnect();
+    current.overlay.remove();
+    post("vcc:visual-freeze-ended", { freezeId: current.id });
+  }
+
+  function scheduleVisualFreezeRelease(current) {
+    if (visualFreeze !== current || current.releaseTimer || current.releasePending) return;
+    const check = () => {
+      current.releaseTimer = null;
+      if (visualFreeze !== current || current.releaseRequestedAt == null) return;
+      const now = performance.now();
+      if (visualFreezeReleaseReady({ now, ...current })) {
+        current.releasePending = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          current.releasePending = false;
+          if (visualFreeze !== current) return;
+          const finalNow = performance.now();
+          if (visualFreezeReleaseReady({ now: finalNow, ...current })) {
+            removeVisualFreeze(current);
+            return;
+          }
+          scheduleVisualFreezeRelease(current);
+        }));
+        return;
+      }
+      current.releaseTimer = setTimeout(check, 40);
+    };
+    current.releaseTimer = setTimeout(check, 40);
+  }
+
+  function endVisualFreeze(freezeId, {
+    immediate = false,
+    requireMutation = true,
+  } = {}) {
+    if (!visualFreeze || (freezeId && visualFreeze.id !== freezeId)) return;
+    const current = visualFreeze;
+    if (immediate) {
+      removeVisualFreeze(current);
+      return;
+    }
+    current.requireMutation = current.requireMutation || requireMutation;
+    if (current.releaseRequestedAt == null) current.releaseRequestedAt = performance.now();
+    scheduleVisualFreezeRelease(current);
+  }
+
+  function copyFrozenControlState(sourceRoot, cloneRoot) {
+    const sourceControls = sourceRoot.querySelectorAll("input, textarea, select, canvas");
+    const cloneControls = cloneRoot.querySelectorAll("input, textarea, select, canvas");
+    for (let index = 0; index < Math.min(sourceControls.length, cloneControls.length); index += 1) {
+      const source = sourceControls[index];
+      const clone = cloneControls[index];
+      if (source.tagName === "CANVAS" && clone.tagName === "CANVAS") {
+        clone.width = source.width;
+        clone.height = source.height;
+        try {
+          clone.getContext("2d")?.drawImage(source, 0, 0);
+        } catch {
+          // Cross-origin canvas content remains blank in the temporary visual freeze.
+        }
+        continue;
+      }
+      if ("value" in source && "value" in clone) clone.value = source.value;
+      if ("checked" in source && "checked" in clone) clone.checked = source.checked;
+      if ("selectedIndex" in source && "selectedIndex" in clone) clone.selectedIndex = source.selectedIndex;
+    }
+  }
+
+  function beginVisualFreeze(message) {
+    const freezeId = String(message.freezeId || "");
+    if (!freezeId || !document.body) return;
+    if (visualFreeze?.id === freezeId) {
+      post("vcc:visual-freeze-ready", { freezeId });
+      return;
+    }
+    endVisualFreeze(null, { immediate: true });
+    const overlay = document.createElement("div");
+    overlay.dataset.vccVisualFreeze = freezeId;
+    overlay.setAttribute("aria-hidden", "true");
+    const bodyClone = document.body.cloneNode(true);
+    bodyClone.querySelectorAll("script,[data-vcc-visual-freeze]").forEach((node) => node.remove());
+    bodyClone.dataset.vccVisualFreezeBody = "true";
+    const bodyStyle = getComputedStyle(document.body);
+    Object.assign(bodyClone.style, {
+      position: "absolute",
+      left: String(-globalThis.scrollX) + "px",
+      top: String(-globalThis.scrollY) + "px",
+      width: String(Math.max(document.documentElement.scrollWidth, document.documentElement.clientWidth)) + "px",
+      minHeight: String(Math.max(document.documentElement.scrollHeight, document.documentElement.clientHeight)) + "px",
+      margin: bodyStyle.margin,
+      background: bodyStyle.background,
+      pointerEvents: "none",
+      overflow: "visible",
+    });
+    copyFrozenControlState(document.body, bodyClone);
+    overlay.append(bodyClone);
+    document.documentElement.append(overlay);
+    const current = {
+      id: freezeId,
+      overlay,
+      startedAt: performance.now(),
+      lastMutationAt: performance.now(),
+      mutationSeen: false,
+      requireMutation: false,
+      releaseRequestedAt: null,
+      releaseTimer: null,
+      releasePending: false,
+      observer: null,
+      timeout: null,
+    };
+    current.observer = new MutationObserver((mutations) => {
+      const relevant = mutations.some((mutation) => (
+        mutation.type !== "attributes"
+        || !String(mutation.attributeName || "").startsWith("data-vcc-")
+      ));
+      if (!relevant) return;
+      current.mutationSeen = true;
+      current.lastMutationAt = performance.now();
+    });
+    current.observer.observe(document.body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    current.timeout = setTimeout(() => {
+      if (visualFreeze === current) removeVisualFreeze(current);
+    }, 10_000);
+    visualFreeze = current;
+    post("vcc:visual-freeze-ready", { freezeId });
+  }
+
   function navigationSnapshot(reason) {
-    const url = new URL(location.href);
-    url.searchParams.delete("__vcc_frame");
+    const url = stripVccControlParams(new URL(location.href));
     const route = url.pathname + url.search + url.hash || "/";
     const browserNavigation = globalThis.navigation;
     return {
@@ -792,6 +953,100 @@ export function bridgeSource() {
     requestAnimationFrame(check);
   }
 
+  function runtimeExpectationMatches(element, expectation) {
+    const property = String(expectation?.property || "");
+    const expectedToken = String(expectation?.expectedToken || "");
+    if (!property || !expectedToken || !element.classList.contains(expectedToken)) return false;
+    const styleProperty = property === "textDecoration" ? "textDecorationLine" : property;
+    const previewValue = element.style[styleProperty];
+    element.style[styleProperty] = "";
+    const actualValue = runtimeProperties(element)[property];
+    element.style[styleProperty] = previewValue;
+    if (expectation.expectedValue == null) return actualValue != null;
+    if (actualValue == null) return false;
+    const actualNumber = Number(actualValue);
+    const expectedNumber = Number(expectation.expectedValue);
+    if (Number.isFinite(actualNumber) && Number.isFinite(expectedNumber)) {
+      return Math.abs(actualNumber - expectedNumber) < 0.05;
+    }
+    if (property === "fontFamily") {
+      const actualFamily = String(actualValue).toLowerCase();
+      const expectedFamily = String(expectation.expectedValue).toLowerCase();
+      if (expectedFamily === "sans-serif") return actualFamily.includes("sans-serif");
+      if (expectedFamily === "monospace") return actualFamily.includes("monospace");
+      if (expectedFamily === "serif") {
+        return actualFamily.includes("serif") && !actualFamily.includes("sans-serif");
+      }
+    }
+    return String(actualValue).toLowerCase() === String(expectation.expectedValue).toLowerCase();
+  }
+
+  function confirmRuntimeRevision(message) {
+    const revision = Number(message.revision);
+    const expectations = Array.isArray(message.expectations) ? message.expectations : [];
+    if (!Number.isInteger(revision) || !message.elementId || expectations.length === 0) return;
+    if (
+      latestRuntimeConfirmationRevision != null
+      && revision < latestRuntimeConfirmationRevision
+    ) return;
+    latestRuntimeConfirmationRevision = revision;
+    const confirmationId = String(message.confirmationId || "");
+    if (!confirmationId) return;
+    const key = "runtime-revision:" + confirmationId;
+    const startedAt = performance.now();
+    let confirmedFrames = 0;
+    previewSettlements.set(key, confirmationId);
+
+    const check = () => {
+      if (previewSettlements.get(key) !== confirmationId) return;
+      if (revision < latestRuntimeConfirmationRevision) {
+        previewSettlements.delete(key);
+        return;
+      }
+      const targets = messageTargets(message);
+      const confirmed = targets.length > 0 && targets.every((element) => (
+        expectations.every((expectation) => runtimeExpectationMatches(element, expectation))
+      ));
+      confirmedFrames = confirmed ? confirmedFrames + 1 : 0;
+      if (confirmedFrames >= 2) {
+        previewSettlements.delete(key);
+        runtimeRevision = runtimeRevision == null
+          ? revision
+          : Math.max(runtimeRevision, revision);
+        if (message.previewSessionId) {
+          for (const element of targets) {
+            for (const expectation of expectations) {
+              if (stylePreviewSessions.owns(
+                element,
+                expectation.property,
+                message.previewSessionId,
+              )) {
+                stylePreviewSessions.settle(
+                  element,
+                  expectation.property,
+                  message.previewSessionId,
+                );
+              }
+            }
+          }
+        }
+        frameTreeSignature = "";
+        scheduleFrameTree();
+        endVisualFreeze(message.visualFreezeId);
+        post("vcc:runtime-revision-settled", { confirmationId, revision });
+        return;
+      }
+      if (performance.now() - startedAt >= 8_000) {
+        previewSettlements.delete(key);
+        endVisualFreeze(message.visualFreezeId);
+        post("vcc:runtime-revision-timeout", { confirmationId, revision });
+        return;
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  }
+
   function runtimeInstancePath(element) {
     const result = [];
     let current = element || null;
@@ -873,7 +1128,7 @@ export function bridgeSource() {
       return;
     }
     frameTreeSignature = signature;
-    post("vcc:frame-tree", { nodes });
+    post("vcc:frame-tree", { nodes, runtimeRevision });
     postSelectedReadOnlySources();
   }
 
@@ -904,6 +1159,10 @@ export function bridgeSource() {
 
   let selectionMutationReady = document.readyState === "complete";
   let pendingSelectionMutation = null;
+
+  function syncInteractionModeStyle() {
+    interactionStyle.disabled = interactionMode !== "edit";
+  }
 
   function markSelection(
     id,
@@ -1105,9 +1364,37 @@ export function bridgeSource() {
       );
       return;
     }
+    if (event.data?.type === "vcc:set-initial-runtime-revision") {
+      if (
+        runtimeRevision == null
+        && event.data.revision != null
+        && event.data.revision !== ""
+        && Number.isInteger(Number(event.data.revision))
+      ) {
+        runtimeRevision = Number(event.data.revision);
+        frameTreeSignature = "";
+        scheduleFrameTree();
+      }
+      return;
+    }
+    if (event.data?.type === "vcc:confirm-runtime-revision") {
+      confirmRuntimeRevision(event.data);
+      return;
+    }
+    if (event.data?.type === "vcc:begin-visual-freeze") {
+      beginVisualFreeze(event.data);
+      return;
+    }
+    if (event.data?.type === "vcc:end-visual-freeze") {
+      endVisualFreeze(event.data.freezeId, {
+        immediate: event.data.immediate === true,
+        requireMutation: event.data.requireMutation !== false,
+      });
+      return;
+    }
     if (event.data?.type === "vcc:set-interaction-mode") {
       interactionMode = event.data.mode === "interact" ? "interact" : "edit";
-      setDocumentDataset("vccInteractionMode", interactionMode);
+      syncInteractionModeStyle();
       clearAttribute("data-vcc-live-hover");
       hoverId = null;
       markSelection(selectedId, selectedInstanceIndex, selectedRuntimeId);
@@ -1229,9 +1516,7 @@ export function bridgeSource() {
     addEventListener("DOMContentLoaded", startFrameTreeObserver, { once: true });
   } else startFrameTreeObserver();
 
-  if (!setDocumentDataset("vccInteractionMode", interactionMode)) {
-    addEventListener("DOMContentLoaded", () => setDocumentDataset("vccInteractionMode", interactionMode), { once: true });
-  }
+  syncInteractionModeStyle();
   post("vcc:frame-ready", { mapping: "source-id" });
   postNavigation("load");
 })();

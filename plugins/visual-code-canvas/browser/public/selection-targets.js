@@ -79,6 +79,33 @@ export const TEXT_PRESENTATION_PROPERTIES = new Set([
   "whiteSpace",
 ]);
 
+export function runtimePropertiesForRevision(selection, elementId, revision) {
+  if (
+    !selection
+    || selection.elementId !== elementId
+    || selection.runtimePropertiesRevision !== revision
+  ) return {};
+  return selection.runtimeProperties && typeof selection.runtimeProperties === "object"
+    ? selection.runtimeProperties
+    : {};
+}
+
+export function sameRuntimeProperties(left, right) {
+  const a = left && typeof left === "object" ? left : {};
+  const b = right && typeof right === "object" ? right : {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+export function runtimeSnapshotMatchesRevision(runtimeRevision, serverRevision) {
+  return runtimeRevision != null
+    && serverRevision != null
+    && runtimeRevision === serverRevision;
+}
+
 const TEXT_CONTAINER_TAGS = new Set([
   "h1", "h2", "h3", "h4", "h5", "h6",
   "p", "span", "strong", "em", "small", "mark", "code", "pre",

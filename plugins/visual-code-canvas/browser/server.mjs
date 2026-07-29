@@ -1066,6 +1066,8 @@ async function applyFixtureChanges(context, body) {
     nextSource = change.source;
     changes.push({
       elementId: change.elementId,
+      targetId: update.selectionTarget?.targetId || change.elementId,
+      targetKind: update.selectionTarget?.targetKind || "element",
       property: change.property,
       breakpoint: change.breakpoint,
       value: change.value,
@@ -1238,6 +1240,8 @@ async function applyComponentCallsiteChanges(context, body, mappedUpdates) {
   const callsiteAfterSource = componentChange.callsiteSource;
   const changes = componentChange.changes.map((change, index) => ({
     ...change,
+    targetId: targets[index].update.selectionTarget?.targetId || change.elementId,
+    targetKind: targets[index].update.selectionTarget?.targetKind || "element",
     sourcePath: callsiteSourcePath,
     locatorFingerprint: mappedElement.locatorFingerprint,
     propertyOwner: mappedElement.propertyOwners?.[change.property] || null,
@@ -1395,6 +1399,8 @@ async function applyLiveChanges(context, body) {
       afterSource = change.source;
       changes.push({
         elementId: change.elementId,
+        targetId: update.selectionTarget?.targetId || change.elementId,
+        targetKind: update.selectionTarget?.targetKind || "element",
         property: change.property,
         breakpoint: change.breakpoint,
         value: change.value,
@@ -1684,8 +1690,20 @@ function createRequestHandler(context) {
         await sendStatic(response, "selection-targets.js");
         return;
       }
+      if (request.method === "GET" && url.pathname === "/design-layer-projection.js") {
+        await sendStatic(response, "design-layer-projection.js");
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/text-style-utilities.js") {
         await sendStatic(response, "text-style-utilities.js");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/url-utils.js") {
+        await sendStatic(response, "url-utils.js");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/visual-freeze-lifecycle.js") {
+        await sendStatic(response, "visual-freeze-lifecycle.js");
         return;
       }
       if (request.method === "GET" && url.pathname === "/styles.css") {

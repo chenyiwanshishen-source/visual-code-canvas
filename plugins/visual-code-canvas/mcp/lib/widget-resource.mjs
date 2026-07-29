@@ -137,7 +137,7 @@ function mcpHostBridgeScript() {
 
   try {
     app = new apps.App(
-      { name: "visual-code-canvas", version: "0.1.0" },
+      { name: "visual-code-canvas", version: "0.2.0" },
       { availableDisplayModes: ["inline", "fullscreen"] },
       { autoResize: true },
     );

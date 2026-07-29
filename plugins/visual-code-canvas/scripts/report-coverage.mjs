@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { dirname, extname, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -18,7 +19,12 @@ const workspaceRoot = process.env.VCC_COVERAGE_WORKSPACE_ROOT
 const fixturePath = resolve(workspaceRoot, "fixtures/m0/Card.tsx");
 const nextlyRoot = resolve(workspaceRoot, "test-projects/nextly-template");
 const tailadminRoot = resolve(workspaceRoot, "test-projects/tailadmin-nextjs");
-const outputPath = resolve(pluginRoot, "reports/property-coverage.json");
+const verificationOnly = process.argv.includes("--verify");
+const outputPath = process.env.VCC_COVERAGE_OUTPUT_PATH
+  ? resolve(process.env.VCC_COVERAGE_OUTPUT_PATH)
+  : verificationOnly
+    ? resolve(tmpdir(), `visual-code-canvas-property-coverage-${process.pid}.json`)
+  : resolve(pluginRoot, "reports/property-coverage.json");
 const readmePath = resolve(workspaceRoot, "README.local.md");
 const excludedDirectories = new Set([".git", ".next", ".vite", "dist", "node_modules"]);
 const jsxExtensions = new Set([".jsx", ".tsx"]);
@@ -221,7 +227,9 @@ for (const [name, project] of Object.entries({ nextly, tailadmin })) {
 
 await mkdir(dirname(outputPath), { recursive: true });
 await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-const readmeUpdated = await syncReadmeCoverageSummary(report.tailadmin.coverage);
+const readmeUpdated = verificationOnly || process.env.VCC_COVERAGE_SKIP_README === "1"
+  ? false
+  : await syncReadmeCoverageSummary(report.tailadmin.coverage);
 process.stdout.write(`${JSON.stringify({
   ok: true,
   outputPath,

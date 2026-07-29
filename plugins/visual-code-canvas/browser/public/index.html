@@ -65,12 +65,22 @@
       <div id="layerPanelBody" class="layer-panel-body">
         <div class="navigator-tabs" role="tablist" aria-label="导航器内容">
           <button id="navigatorPagesTab" type="button" role="tab" aria-selected="true" aria-controls="navigatorPagesPanel">页面</button>
-          <button id="navigatorLayersTab" type="button" role="tab" aria-selected="false" aria-controls="navigatorLayersPanel">图层</button>
+          <button id="navigatorDesignLayersTab" type="button" role="tab" aria-selected="false" aria-controls="navigatorDesignLayersPanel">设计图层</button>
+          <button id="navigatorSourceLayersTab" type="button" role="tab" aria-selected="false" aria-controls="navigatorSourceLayersPanel">源码结构</button>
         </div>
         <section id="navigatorPagesPanel" class="navigator-tab-panel" role="tabpanel" aria-labelledby="navigatorPagesTab">
           <div id="navigatorPageList" class="navigator-page-list" aria-label="项目页面目录"></div>
         </section>
-        <section id="navigatorLayersPanel" class="navigator-tab-panel" role="tabpanel" aria-labelledby="navigatorLayersTab" hidden>
+        <section id="navigatorDesignLayersPanel" class="navigator-tab-panel" role="tabpanel" aria-labelledby="navigatorDesignLayersTab" hidden>
+          <div class="layer-frame-row">
+            <span>活动视窗</span>
+            <strong id="designLayerFrameLabel">Desktop · 1440</strong>
+          </div>
+          <div id="designLayerTree" class="layer-tree" role="tree" aria-label="当前页面设计图层">
+            <div class="layer-empty-state">等待当前视窗加载设计图层…</div>
+          </div>
+        </section>
+        <section id="navigatorSourceLayersPanel" class="navigator-tab-panel" role="tabpanel" aria-labelledby="navigatorSourceLayersTab" hidden>
           <div class="layer-frame-row">
             <span>活动视窗</span>
             <strong id="layerFrameLabel">Desktop · 1440</strong>
