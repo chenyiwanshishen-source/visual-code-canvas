@@ -113,7 +113,7 @@ if (!widgetResource.includes(`name: "visual-code-canvas", version: "${expectedVe
 const requiredReadmeMarkers = [
   "npm --prefix plugins/visual-code-canvas ci",
   "codex plugin marketplace add /absolute/path/to/visual-code-canvas",
-  "codex plugin add visual-code-canvas@visual-code-canvas",
+  "codex plugin add visual-code-canvas@visual-code-canvas --json",
   "codex plugin list --marketplace visual-code-canvas --json",
   "codex plugin remove visual-code-canvas@visual-code-canvas",
   "codex plugin marketplace remove visual-code-canvas",
@@ -125,7 +125,7 @@ for (const marker of requiredReadmeMarkers) {
 const installOrder = [
   "npm --prefix plugins/visual-code-canvas ci",
   "codex plugin marketplace add /absolute/path/to/visual-code-canvas",
-  "codex plugin add visual-code-canvas@visual-code-canvas",
+  "codex plugin add visual-code-canvas@visual-code-canvas --json",
 ].map((marker) => readme.indexOf(marker));
 if (
   installOrder.some((offset) => offset < 0)

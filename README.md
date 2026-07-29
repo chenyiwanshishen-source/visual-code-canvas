@@ -58,7 +58,7 @@ git -C test-projects/nextly-template apply --check ../nextly-regression.patch
 git -C test-projects/nextly-template apply ../nextly-regression.patch
 npm --prefix plugins/visual-code-canvas ci
 codex plugin marketplace add /absolute/path/to/visual-code-canvas
-codex plugin add visual-code-canvas@visual-code-canvas
+codex plugin add visual-code-canvas@visual-code-canvas --json
 codex plugin list --marketplace visual-code-canvas --json
 ```
 
@@ -68,7 +68,7 @@ codex plugin list --marketplace visual-code-canvas --json
 $visual-code-canvas:open-visual-code-canvas
 ```
 
-安装缓存与源码 clone 相互独立；`codex plugin list` 中的版本、`installedPath` 和 `marketplaceSource` 应指向 `visual-code-canvas` Marketplace，而不是 `personal`。
+安装缓存与源码 clone 相互独立；`codex plugin add --json` 的安装结果应显示版本与 `installedPath`，`codex plugin list --marketplace visual-code-canvas --json` 则应显示版本、源码路径和 `marketplaceSource`。这些结果应指向 `visual-code-canvas` Marketplace，而不是 `personal`。
 
 ### 升级
 
@@ -80,7 +80,7 @@ git pull --ff-only
 git submodule update --init --recursive
 npm --prefix plugins/visual-code-canvas ci
 codex plugin remove visual-code-canvas@visual-code-canvas
-codex plugin add visual-code-canvas@visual-code-canvas
+codex plugin add visual-code-canvas@visual-code-canvas --json
 codex plugin list --marketplace visual-code-canvas --json
 ```
 
