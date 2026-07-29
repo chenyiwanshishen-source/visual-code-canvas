@@ -12,13 +12,14 @@ The Browser page is the primary validation surface. Verify:
 - the canvas fills the Browser viewport and renders Mobile 375, Tablet 768, Desktop 1024, Desktop 1440, and Wide 1920 Frames from the same responsive source;
 - a supported Next.js App Router or Vite React project starts on an isolated localhost port and restores after a source-service restart;
 - edit mode selects the deepest mapped visible element and preserves the exact `RepeatInstanceIdentity/v1` runtime instance through Frames, Layers, breadcrumbs, parent/child navigation, and refresh;
-- the ordinary Inspector shows direct content and visual-property controls without technical capability levels, source-route cards, scope selectors, source-location actions, or a Codex handoff choice;
+- the ordinary Inspector shows direct content and visual-property controls plus one user-facing responsive scope selector, without technical capability levels, source-route cards, source-location actions, or a Codex handoff choice;
 - property inputs preview while typing or dragging, then commit automatically on blur; Enter can commit early and Esc cancels uncommitted input;
-- the active Frame supplies responsive context automatically and ordinary commits default to `InstanceOverrideTarget/v1` for the selected runtime instance;
+- the active Frame supplies responsive context automatically; the default `当前视窗档位` writes a closed interval by restoring the prior value at the next project breakpoint, while the user can still choose the Base layer or a real project breakpoint and above; ordinary commits continue to default to `InstanceOverrideTarget/v1` for the selected runtime instance;
 - simple local static `.map()` lists write text to the exact data item and write supported style changes through a source-backed instance override so sibling instances remain unchanged;
 - shared project-owned components write ordinary style changes to the uniquely matched current JSX callsite; any required `className` forwarding and the callsite edit commit as one atomic transaction while sibling callsites remain unchanged;
 - supported static JSX and Tailwind edits retain stable locator, `mappingRevision`, source Hash, local Diff, HMR, Undo, Redo, and conflict protection;
-- running previews for text, href, target, spacing, radius, gap, background, font size, and alignment affect only the selected runtime instance;
+- running style previews affect only the selected runtime instance in Frames predicted to be affected by the chosen responsive scope; text, href, and target remain Base-only;
+- typography controls read the selected DOM instance and deterministically write supported Tailwind font family, weight, line height, letter spacing, foreground color, and text alignment utilities; custom font tokens and ambiguous arbitrary values remain read-only;
 - source ownership and component coupling stay internal; unsupported deterministic edits show a short result and never auto-route to Codex;
 - interaction mode preserves native links, buttons, forms, scrolling, History API navigation, route locking, and external-navigation protection;
 - source-service offline state disables writes, retries in the background, and reconnects to the project remembered in the canvas URL.

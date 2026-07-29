@@ -35,6 +35,34 @@ async function waitForHtml(url, predicate, timeoutMs = 15_000) {
   throw new Error("Timed out waiting for the Nextly HMR page to reflect the text transaction.");
 }
 
+function textSelectionTargetPayload(element, textValue) {
+  const target = element.selectionTargets?.texts?.find((candidate) => (
+    String(candidate.text || "").replace(/\s+/g, " ").trim()
+      === String(textValue || "").replace(/\s+/g, " ").trim()
+  )) || element.selectionTargets?.texts?.[0] || element.selectionTargets?.text || null;
+  if (!target) throw new Error("Nextly text target is missing SelectionTarget evidence.");
+  const text = target.text ?? textValue;
+  return {
+    version: 1,
+    targetId: target.targetId,
+    targetKind: target.kind,
+    elementFamily: target.family,
+    ownerElementId: target.ownerElementId,
+    presentationOwnerElementId: target.presentationOwnerElementId,
+    sourceRange: target.sourceRange,
+    directTextIndex: target.directTextIndex,
+    sourceText: target.text ?? null,
+    runtimeTextRange: {
+      runtimeTextId: `probe:${target.targetId}`,
+      directTextIndex: target.directTextIndex,
+      textNodeIndex: target.directTextIndex,
+      startOffset: 0,
+      endOffset: Math.max(1, text.length),
+      text,
+    },
+  };
+}
+
 try {
   await cp(nextlyRoot, tempRoot, {
     recursive: true,
@@ -48,7 +76,7 @@ try {
   const initial = await requestJson("/api/state");
   const discoveredRoutes = initial.pages.map((page) => page.route);
   if (
-    initial.phase !== "M3-A4.9-selected-instance-geometry"
+    initial.phase !== "M3-A6.1-vanilla-web-runtime-complete"
     || initial.project.framework.id !== "next"
     || initial.project.framework.version !== "14.2.3"
     || initial.project.mapping.status !== "ready"
@@ -76,6 +104,7 @@ try {
 
   const originalSource = await readFile(resolve(tempRoot, target.sourcePath), "utf8");
   const originalText = target.properties.textContent.scopes.base.value;
+  const selectionTarget = textSelectionTargetPayload(target, originalText);
   const marker = "M3-A1 Nextly Live Text";
   const conflict = await requestJson("/api/style", {
     method: "POST",
@@ -88,6 +117,7 @@ try {
       value: marker,
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget,
     }),
   }, 409);
   if (conflict.code !== "SOURCE_CONFLICT") {
@@ -105,6 +135,7 @@ try {
       value: marker,
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget,
     }),
   });
   const writtenElement = written.model.elements.find((element) => element.sourcePath === target.sourcePath && element.id === target.id);
@@ -139,7 +170,7 @@ try {
 
   process.stdout.write(`${JSON.stringify({
     ok: true,
-    phase: "M3-A4.9-selected-instance-geometry",
+    phase: "M3-A6.1-vanilla-web-runtime-complete",
     project: "nextly-template",
     framework: initial.project.framework,
     target: {

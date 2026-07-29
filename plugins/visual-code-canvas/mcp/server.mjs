@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -8,6 +9,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { startVisualCodeCanvasBrowser } from "../browser/server.mjs";
+import {
+  BUILD_ID,
+  GIT_SHA,
+  PLUGIN_VERSION,
+  healthMatchesBuildIdentity,
+} from "../browser/lib/build-identity.mjs";
 import { registerWidgetResource } from "./lib/widget-resource.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -21,7 +28,7 @@ const TOOL_RENDER = "render_visual_code_canvas_m0";
 const TOOL_HEALTH = "get_visual_code_canvas_health";
 const TOOL_START_BROWSER = "start_visual_code_canvas";
 let browserRuntime = null;
-const CURRENT_BROWSER_PHASE = "M3-A4.9-selected-instance-geometry";
+const CURRENT_BROWSER_PHASE = "M3-A6.1-vanilla-web-runtime-complete";
 
 async function browserRuntimeHealthy(runtime) {
   if (!runtime?.url) return false;
@@ -30,17 +37,35 @@ async function browserRuntimeHealthy(runtime) {
       signal: AbortSignal.timeout(1_000),
     });
     const payload = await response.json();
-    return response.ok && payload.ok === true;
+    return response.ok && healthMatchesBuildIdentity(payload, BUILD_ID);
   } catch {
     return false;
   }
+}
+
+async function canonicalBrowserSelection(projectDir) {
+  const canonicalPath = await realpath(resolve(projectDir));
+  const pathStats = await stat(canonicalPath);
+  const selectionKind = pathStats.isFile() ? "source-file" : "project-directory";
+  return {
+    projectRoot: selectionKind === "source-file" ? dirname(canonicalPath) : canonicalPath,
+    selectedPath: canonicalPath,
+    selectionKind,
+  };
+}
+
+function browserRuntimeMatchesSelection(runtime, selection) {
+  return (
+    runtime?.selectedPath === selection.selectedPath
+    && runtime?.selectionKind === selection.selectionKind
+  );
 }
 
 const server = new McpServer(
   { name: manifest.name, version: manifest.version },
   {
     instructions:
-      "Use start_visual_code_canvas for the primary workflow, then open its local URL in the Codex in-app Browser. Supported Vite React and Next.js App Router projects use a temporary instrumented workspace to map live DOM nodes back to JSX/TSX. M3-A4.9 keeps ordinary edits on the selected runtime instance, adds a shared Fixture/Live geometry overlay and Figma-compatible distance measurement, and stops writes when instance isolation cannot be proven. Unsupported writes never auto-route to Codex. Hash, mapping revision, stable locator, HMR, Diff, Undo, Redo, and conflict protection remain mandatory. The inline widget is legacy transport evidence only.",
+      "Use start_visual_code_canvas for the primary workflow, then open its local URL in the Codex in-app Browser. TechnologyAdapter/v1 detects Next.js React, Vite React, and Vanilla Web without fallback guessing. Supported React projects use a temporary instrumented workspace for selected-instance deterministic writeback. A selected .html file or no-package static HTML directory runs on an independent loopback origin with local assets and multi-page preview; Vanilla Web is preview-only/read-only and never exposes source writeback. Unsupported writes never auto-route to Codex. Hash, mapping revision, stable locator, HMR, Diff, Undo, Redo, and conflict protection remain mandatory for writable React adapters. The inline widget is legacy transport evidence only.",
   },
 );
 
@@ -113,6 +138,9 @@ server.registerTool(
       source: z.string(),
       server: z.string(),
       version: z.string(),
+      buildId: z.string(),
+      pluginVersion: z.string(),
+      gitSha: z.string().nullable(),
     },
     annotations: {
       readOnlyHint: true,
@@ -133,6 +161,9 @@ server.registerTool(
       source: source || "unknown",
       server: manifest.name,
       version: manifest.version,
+      buildId: BUILD_ID,
+      pluginVersion: PLUGIN_VERSION,
+      gitSha: GIT_SHA,
     },
   }),
 );
@@ -142,7 +173,7 @@ server.registerTool(
   {
     title: "Start Visual Code Canvas",
     description:
-      "Start, recover or switch the project-local Visual Code Canvas in the Codex in-app Browser. M3-A4.9 provides selected-instance deterministic writeback, shared Fixture/Live geometry overlays, Figma-compatible distance measurement and strict isolation gates while preserving responsive Frames, route locking, recovery, Diff, Undo, Redo, Hash and mapping conflict protection.",
+      "Start, recover or switch a project directory or standalone HTML file in the Codex in-app Browser. M3-A6.1 provides TechnologyAdapter/v1 detection for Next.js React, Vite React and Vanilla Web. React adapters preserve selected-instance deterministic writeback, responsive Frames, recovery, Diff, Undo, Redo, Hash and mapping protection. Vanilla Web uses an independent loopback runtime for local static assets and multi-page five-Frame preview, and is explicitly preview-only/read-only.",
     inputSchema: {
       projectDir: z.string().trim().min(1),
     },
@@ -154,9 +185,14 @@ server.registerTool(
       host: z.string(),
       port: z.number(),
       projectDir: z.string(),
+      selectedPath: z.string(),
+      selectionKind: z.enum(["project-directory", "source-file"]),
       projectMode: z.enum(["fixture", "live"]),
       fixturePath: z.string().nullable(),
       fixtureRelativePath: z.string().nullable(),
+      buildId: z.string(),
+      pluginVersion: z.string(),
+      gitSha: z.string().nullable(),
       capabilities: z.array(z.string()),
     },
     annotations: {
@@ -167,19 +203,27 @@ server.registerTool(
     },
   },
   async ({ projectDir }) => {
-    const resolvedProjectDir = resolve(projectDir);
+    const selection = await canonicalBrowserSelection(projectDir);
     if (browserRuntime && !(await browserRuntimeHealthy(browserRuntime))) {
       await browserRuntime.close().catch(() => {});
       browserRuntime = null;
     }
     if (!browserRuntime) {
       browserRuntime = await startVisualCodeCanvasBrowser({
-        projectDir: resolvedProjectDir,
+        projectDir: selection.selectedPath,
+        projectRoot: selection.projectRoot,
+        selectedPath: selection.selectedPath,
+        selectionKind: selection.selectionKind,
         host: "127.0.0.1",
         port: 0,
       });
-    } else if (browserRuntime.projectDir !== resolvedProjectDir) {
-      await browserRuntime.switchProject(resolvedProjectDir);
+    } else if (!browserRuntimeMatchesSelection(browserRuntime, selection)) {
+      await browserRuntime.switchProject({
+        projectDir: selection.selectedPath,
+        projectRoot: selection.projectRoot,
+        selectedPath: selection.selectedPath,
+        selectionKind: selection.selectionKind,
+      });
     }
 
     const structuredContent = {
@@ -190,13 +234,26 @@ server.registerTool(
       host: browserRuntime.host,
       port: browserRuntime.port,
       projectDir: browserRuntime.projectDir,
+      selectedPath: browserRuntime.selectedPath,
+      selectionKind: browserRuntime.selectionKind,
       projectMode: browserRuntime.projectMode,
       fixturePath: browserRuntime.fixturePath,
       fixtureRelativePath: browserRuntime.fixtureRelativePath,
+      buildId: BUILD_ID,
+      pluginVersion: PLUGIN_VERSION,
+      gitSha: GIT_SHA,
       capabilities: [
         "fullscreen-infinite-canvas-shell",
         "responsive-frames",
+        "technology-adapter-registry-v1",
+        "source-patch-plan-v1",
         "next-vite-live-preview",
+        "standalone-html-file-selection",
+        "vanilla-web-static-directory-preview",
+        "vanilla-independent-loopback-origin",
+        "vanilla-local-assets-and-multipage-navigation",
+        "vanilla-five-frame-synchronized-reload",
+        "vanilla-preview-only-read-only-boundary",
         "real-dev-server-lifecycle",
         "shadow-workspace-stable-locator",
         "deterministic-boundary-decision-v1",

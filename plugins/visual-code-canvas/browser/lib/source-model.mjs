@@ -4,6 +4,18 @@ import { parse } from "@babel/parser";
 import MagicString from "magic-string";
 import { canvasGeometryRuntimeSource } from "./canvas-geometry-runtime.mjs";
 import {
+  createStylePreviewSessionController,
+  runtimeTextRangesFromChildNodes,
+} from "./runtime-selection.mjs";
+import {
+  PREVIEW_STYLE_PROPERTY_NAMES,
+  createSelectionTargets,
+} from "../public/selection-targets.js";
+import {
+  conflictingTextEnumTailwindToken,
+  textEnumTailwindTokenBelongsTo,
+} from "../public/text-style-utilities.js";
+import {
   BREAKPOINTS,
   HREF_DEFINITION,
   LIVE_EDITABLE_PROPERTIES,
@@ -254,12 +266,29 @@ function analyzeDirectText(element, textDataBinding = null) {
       meaningful.push({ type: "nested", child });
     }
   }
+  let directTextIndex = 0;
+  const textTargets = meaningful.flatMap((entry, index) => {
+    if (entry.type !== "static") return [];
+    const node = entry.candidate.node;
+    if (node?.start == null || node?.end == null) return [];
+    const targetDirectTextIndex = directTextIndex;
+    directTextIndex += 1;
+    return [{
+      identity: `${node.start}-${node.end}-${index}`,
+      directTextIndex: targetDirectTextIndex,
+      sourceRange: { start: node.start, end: node.end },
+      sourceKind: entry.candidate.kind,
+      text: entry.candidate.text,
+      writable: false,
+    }];
+  });
 
   if (meaningful.length === 0) {
-    return { editableText: null, property: null, readOnlyReason: null };
+    return { editableText: null, property: null, readOnlyReason: null, textTargets };
   }
   if (meaningful.length === 1 && meaningful[0].type === "static") {
     const editableText = meaningful[0].candidate;
+    textTargets[0].writable = true;
     return {
       editableText,
       property: createResolvedProperty(TEXT_CONTENT_DEFINITION, {
@@ -270,6 +299,7 @@ function analyzeDirectText(element, textDataBinding = null) {
         },
       }),
       readOnlyReason: null,
+      textTargets,
     };
   }
   if (
@@ -286,6 +316,15 @@ function analyzeDirectText(element, textDataBinding = null) {
       token: "JSXStaticData",
       binding: textDataBinding,
     };
+    const dataNode = meaningful[0].child;
+    textTargets.push({
+      identity: `${dataNode.start}-${dataNode.end}-data`,
+      directTextIndex: 0,
+      sourceRange: { start: dataNode.start, end: dataNode.end },
+      sourceKind: "jsx-static-data",
+      text: null,
+      writable: true,
+    });
     return {
       editableText,
       property: createResolvedProperty(TEXT_CONTENT_DEFINITION, {
@@ -296,6 +335,7 @@ function analyzeDirectText(element, textDataBinding = null) {
         },
       }),
       readOnlyReason: null,
+      textTargets,
     };
   }
 
@@ -322,6 +362,7 @@ function analyzeDirectText(element, textDataBinding = null) {
       },
     }),
     readOnlyReason,
+    textTargets,
   };
 }
 
@@ -463,6 +504,61 @@ function authoredProperties(classes) {
   return result;
 }
 
+const TEXT_ENUM_STYLE_PROPERTIES = ["textDecoration", "textTransform", "whiteSpace"];
+
+function textEnumTokenConflict(classes, property) {
+  const byBreakpoint = new Map();
+  for (const fullToken of classes) {
+    const parsed = splitResponsiveToken(fullToken);
+    if (!parsed.breakpoint) continue;
+    const exact = textEnumTailwindTokenBelongsTo(property, parsed.token);
+    const conflicting = conflictingTextEnumTailwindToken(property, parsed.token);
+    if (!exact && !conflicting) continue;
+    const entries = byBreakpoint.get(parsed.breakpoint) || [];
+    entries.push({ fullToken, exact, conflicting });
+    byBreakpoint.set(parsed.breakpoint, entries);
+  }
+  for (const [breakpoint, entries] of byBreakpoint) {
+    if (entries.some((entry) => entry.conflicting) || entries.length > 1) {
+      return {
+        breakpoint,
+        tokens: entries.map((entry) => entry.fullToken),
+      };
+    }
+  }
+  return null;
+}
+
+function textEnumTokenIndex(tokens, property, breakpoint) {
+  const exactIndexes = [];
+  const conflictingTokens = [];
+  tokens.forEach((fullToken, index) => {
+    const parsed = splitResponsiveToken(fullToken);
+    if (parsed.breakpoint !== breakpoint) return;
+    if (textEnumTailwindTokenBelongsTo(property, parsed.token)) exactIndexes.push(index);
+    else if (conflictingTextEnumTailwindToken(property, parsed.token)) conflictingTokens.push(fullToken);
+  });
+  if (exactIndexes.length > 1 || conflictingTokens.length > 0) {
+    const error = new Error(
+      `${STYLE_DEFINITIONS[property].label}在 ${breakpoint} 存在同族冲突 Token，已停止写入。`,
+    );
+    error.code = "BOUNDARY_UNSUPPORTED";
+    throw error;
+  }
+  return exactIndexes[0] ?? -1;
+}
+
+function styleTokenIndex(tokens, property, breakpoint) {
+  if (TEXT_ENUM_STYLE_PROPERTIES.includes(property)) {
+    return textEnumTokenIndex(tokens, property, breakpoint);
+  }
+  const definition = STYLE_DEFINITIONS[property];
+  return tokens.findIndex((fullToken) => {
+    const parsed = splitResponsiveToken(fullToken);
+    return parsed.breakpoint === breakpoint && definition.tokenPattern.test(parsed.token);
+  });
+}
+
 const SPACING_CASCADE = {
   paddingTop: [{ prefix: "p" }, { prefix: "py" }, { prefix: "pt" }],
   paddingRight: [{ prefix: "p" }, { prefix: "px" }, { prefix: "pr" }],
@@ -537,6 +633,56 @@ function propertiesForElement(node, classes, {
     properties.backgroundColor ||= emptyStyleProperty(STYLE_DEFINITIONS.backgroundColor);
     properties.fontSize ||= emptyStyleProperty(STYLE_DEFINITIONS.fontSize);
   }
+  const unresolvedColorToken = classes.find((fullToken) => {
+    const parsed = splitResponsiveToken(fullToken);
+    return /^text-\[(?:currentColor|inherit|initial|unset)\]$/i.test(parsed.token);
+  }) || null;
+  const unsupportedTypographyTokens = Object.fromEntries([
+    ["fontFamily", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^font-.+/.test(parsed.token)
+        && !STYLE_DEFINITIONS.fontFamily.tokenPattern.test(parsed.token)
+        && !STYLE_DEFINITIONS.fontWeight.tokenPattern.test(parsed.token);
+    })],
+    ["fontWeight", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^font-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.fontWeight.tokenPattern.test(parsed.token);
+    })],
+    ["lineHeight", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^leading-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.lineHeight.tokenPattern.test(parsed.token);
+    })],
+    ["letterSpacing", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^-?tracking-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.letterSpacing.tokenPattern.test(parsed.token);
+    })],
+    ["whiteSpace", classes.find((fullToken) => {
+      const parsed = splitResponsiveToken(fullToken);
+      return /^whitespace-\[.+\]$/.test(parsed.token) && !STYLE_DEFINITIONS.whiteSpace.tokenPattern.test(parsed.token);
+    })],
+    ...TEXT_ENUM_STYLE_PROPERTIES.map((property) => {
+      const conflict = textEnumTokenConflict(classes, property);
+      return [
+        property,
+        conflict
+          ? `${conflict.breakpoint}:${conflict.tokens.join("|")}`
+          : null,
+      ];
+    }),
+  ].filter(([, token]) => token));
+  if (textAnalysis.property && !properties.color) {
+    properties.color = emptyStyleProperty(STYLE_DEFINITIONS.color);
+  }
+  if (textAnalysis.property) {
+    properties.fontFamily ||= emptyStyleProperty(STYLE_DEFINITIONS.fontFamily);
+    properties.fontWeight ||= emptyStyleProperty(STYLE_DEFINITIONS.fontWeight);
+    properties.lineHeight ||= emptyStyleProperty(STYLE_DEFINITIONS.lineHeight);
+    properties.letterSpacing ||= emptyStyleProperty(STYLE_DEFINITIONS.letterSpacing);
+    properties.textAlign ||= emptyStyleProperty(STYLE_DEFINITIONS.textAlign);
+    properties.textDecoration ||= emptyStyleProperty(STYLE_DEFINITIONS.textDecoration);
+    properties.textTransform ||= emptyStyleProperty(STYLE_DEFINITIONS.textTransform);
+    properties.whiteSpace ||= emptyStyleProperty(STYLE_DEFINITIONS.whiteSpace);
+  }
   if (layout === "flex") {
     properties.alignItems ||= emptyStyleProperty(STYLE_DEFINITIONS.alignItems);
     properties.justifyContent ||= emptyStyleProperty(STYLE_DEFINITIONS.justifyContent);
@@ -549,14 +695,29 @@ function propertiesForElement(node, classes, {
   if (editableText && !properties.fontSize) {
     properties.fontSize = emptyStyleProperty(STYLE_DEFINITIONS.fontSize);
   }
+  const styleReadOnlyReasons = Object.fromEntries(Object.entries(unsupportedTypographyTokens).map(([property, token]) => [
+    property,
+    createReadOnlyReason(
+      "UNSUPPORTED_ADAPTER",
+      `${STYLE_DEFINITIONS[property].label}来自 ${token}；当前单位或值语义尚未进入确定性转换器。`,
+    ),
+  ]));
+  if (unresolvedColorToken) {
+    styleReadOnlyReasons.color = createReadOnlyReason(
+      "UNSUPPORTED_ADAPTER",
+      `文字颜色来自 ${unresolvedColorToken}；当前值依赖级联语义，暂不创建覆盖。`,
+    );
+  }
   return {
     editableText,
+    textTargets: textAnalysis.textTargets,
     editableHref: hrefAnalysis.editableHref,
     editableTarget: targetAnalysis.editableTarget,
     targetHasSafeBlankRel: targetAnalysis.hasSafeBlankRel,
     textReadOnlyReason: textAnalysis.readOnlyReason,
     hrefReadOnlyReason: hrefAnalysis.readOnlyReason,
     targetReadOnlyReason: targetAnalysis.readOnlyReason,
+    styleReadOnlyReasons,
     layout,
     properties,
   };
@@ -1076,6 +1237,65 @@ function staticDataCandidates(arrayBindings, propertyName) {
   return candidates;
 }
 
+function staticObjectProperty(object, propertyName) {
+  return object?.properties?.find((candidate) => {
+    if (candidate.type !== "ObjectProperty" || candidate.computed) return false;
+    if (candidate.key.type === "Identifier") return candidate.key.name === propertyName;
+    return candidate.key.type === "StringLiteral" && candidate.key.value === propertyName;
+  }) || null;
+}
+
+function staticRepeatKeyValue(node) {
+  const value = unwrapExpression(node);
+  if (value?.type === "StringLiteral" || value?.type === "NumericLiteral") return String(value.value);
+  return null;
+}
+
+function resolveStaticRepeatKeyEvidence(repeatRoot, mapCallback, arrayBindings, source) {
+  if (repeatRoot?.type !== "JSXElement") return null;
+  const itemParameter = mapCallback?.params?.[0];
+  if (itemParameter?.type !== "Identifier") return null;
+  const keyAttribute = jsxAttribute(repeatRoot.openingElement, "key");
+  const keyExpression = unwrapExpression(keyAttribute?.value?.type === "JSXExpressionContainer"
+    ? keyAttribute.value.expression
+    : null);
+  if (
+    keyExpression?.type !== "MemberExpression"
+    || keyExpression.computed
+    || keyExpression.object?.type !== "Identifier"
+    || keyExpression.object.name !== itemParameter.name
+    || keyExpression.property?.type !== "Identifier"
+  ) return null;
+
+  const propertyName = keyExpression.property.name;
+  const candidates = [];
+  let complete = true;
+  arrayBindings.forEach(({ expression: arrayExpression, collectionName }, collectionIndex) => {
+    arrayExpression.elements.forEach((element, itemIndex) => {
+      const object = unwrapExpression(element);
+      const property = object?.type === "ObjectExpression"
+        ? staticObjectProperty(object, propertyName)
+        : null;
+      const stableKey = staticRepeatKeyValue(property?.value);
+      if (stableKey == null || !collectionName) {
+        complete = false;
+        return;
+      }
+      candidates.push({ collectionIndex, collectionName, itemIndex, stableKey });
+    });
+  });
+  if (!complete || candidates.length === 0) return null;
+  const stableKeys = candidates.map((candidate) => candidate.stableKey);
+  if (new Set(stableKeys).size !== stableKeys.length) return null;
+  return {
+    protocol: "StableRepeatKeyEvidence/v1",
+    propertyName,
+    expressionSource: source.slice(keyExpression.start, keyExpression.end),
+    candidateCount: candidates.length,
+    candidates,
+  };
+}
+
 function returnedJsxElement(callback) {
   const body = unwrapExpression(callback?.body);
   if (["JSXElement", "JSXFragment"].includes(body?.type)) return body;
@@ -1087,7 +1307,7 @@ function returnedJsxElement(callback) {
   return returns.length === 1 ? returns[0] : null;
 }
 
-function resolveStaticDataTextBinding(element, astIndex) {
+function resolveStaticDataTextBinding(element, astIndex, source) {
   const reference = directMemberTextReference(element);
   if (!reference) return null;
   const { parentByNode, arraysByName, calls } = astIndex;
@@ -1146,6 +1366,20 @@ function resolveStaticDataTextBinding(element, astIndex) {
   if (candidates.length === 0) return null;
   const repeatRoot = returnedJsxElement(mapCallback);
   if (!repeatRoot) return null;
+  const stableKeyEvidence = resolveStaticRepeatKeyEvidence(
+    repeatRoot,
+    mapCallback,
+    arrayBindings,
+    source,
+  );
+  if (stableKeyEvidence) {
+    for (const candidate of candidates) {
+      candidate.stableKey = stableKeyEvidence.candidates.find((keyCandidate) => (
+        keyCandidate.collectionIndex === candidate.collectionIndex
+        && keyCandidate.itemIndex === candidate.itemIndex
+      ))?.stableKey ?? null;
+    }
+  }
   let ownerDeclaration = ownerFunction;
   while (
     ownerDeclaration
@@ -1171,6 +1405,14 @@ function resolveStaticDataTextBinding(element, astIndex) {
     ownerFunctionStart: ownerDeclaration?.start ?? ownerFunction?.start ?? null,
     repeatCallbackStart: mapCallback.start,
     repeatCallbackEnd: mapCallback.end,
+    stableKeyEvidence: stableKeyEvidence
+      ? {
+          protocol: stableKeyEvidence.protocol,
+          propertyName: stableKeyEvidence.propertyName,
+          expressionSource: stableKeyEvidence.expressionSource,
+          candidateCount: stableKeyEvidence.candidateCount,
+        }
+      : null,
     repeatOverrideInsertPosition: repeatOverrideInsertPosition
       ?? ownerDeclaration?.start
       ?? ownerFunction?.start
@@ -1434,7 +1676,7 @@ function analyzeLiveSource(source, relativePath) {
         );
         const locatorOccurrence = 0;
         const id = liveElementId(relativePath, identity.locatorFingerprint, locatorOccurrence);
-        const textDataBinding = resolveStaticDataTextBinding(node, astIndex);
+        const textDataBinding = resolveStaticDataTextBinding(node, astIndex, source);
         entries.push({
           id,
           node,
@@ -1595,6 +1837,59 @@ export function liveElementId(relativePath, locatorFingerprint, occurrence = 0) 
   return `vcc-${digest}`;
 }
 
+function enforceTextDecorationPropagationBoundary(elements, elementById) {
+  for (const element of elements) {
+    if (!element.properties?.textDecoration) continue;
+    let ancestor = element.parentId ? elementById.get(element.parentId) : null;
+    let sourceKind = null;
+    let sourceConflict = null;
+    while (ancestor) {
+      const ancestorValues = Object.values(
+        ancestor.properties?.textDecoration?.scopes || {},
+      ).map((scope) => scope.value);
+      const conflict = textEnumTokenConflict(ancestor.classes || [], "textDecoration");
+      if (ancestorValues.some((value) => value !== "none")) {
+        sourceKind = "propagated";
+        break;
+      }
+      if (conflict) {
+        sourceKind = "unproven";
+        sourceConflict = conflict;
+        break;
+      }
+      ancestor = ancestor.parentId ? elementById.get(ancestor.parentId) : null;
+    }
+    if (!ancestor) continue;
+    const reason = createReadOnlyReason(
+      "UNSUPPORTED_ADAPTER",
+      sourceKind === "propagated"
+        ? `文字装饰线由祖先 ${ancestor.sourceId || ancestor.id} 传播；不得在当前 TextTarget 创建伪装来源的覆盖。`
+        : `祖先 ${ancestor.sourceId || ancestor.id} 的文字装饰来自 ${sourceConflict?.tokens.join("、") || "无法证明的声明"}；当前无法证明是否存在装饰线传播，已停止写入。`,
+    );
+    element.propertyReadOnlyReasons.textDecoration = reason;
+    element.propertyBoundaryDecisions.textDecoration = createBoundaryDecision({ reason });
+    if (element.writeTargets) delete element.writeTargets.textDecoration;
+    if (Array.isArray(element.editableProperties)) {
+      element.editableProperties = element.editableProperties.filter((property) => (
+        property !== "textDecoration"
+      ));
+      element.editable = element.editableProperties.length > 0;
+    }
+    if (sourceKind === "propagated") {
+      element.propagatedPropertySources ||= {};
+      element.propagatedPropertySources.textDecoration = {
+        kind: "ancestor-propagation",
+        confidence: "high",
+        ownerElementId: ancestor.id,
+        sourceId: ancestor.sourceId,
+        sourcePath: ancestor.sourcePath,
+        componentName: ancestor.componentName || null,
+        tokenSource: "tailwind-theme",
+      };
+    }
+  }
+}
+
 export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) {
   const ast = parseAst(source);
   const elements = [];
@@ -1617,22 +1912,34 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
         const classes = classAttribute.value.value.trim().split(/\s+/).filter(Boolean);
         const {
           editableText,
+          textTargets,
           editableHref,
           editableTarget,
           targetHasSafeBlankRel,
           textReadOnlyReason,
           hrefReadOnlyReason,
           targetReadOnlyReason,
+          styleReadOnlyReasons,
           layout,
           properties,
         } = propertiesForElement(node, classes, { completeSpacing: true });
+        const tag = tagName(opening);
         const sourceId = `${relativePath}:${opening.loc.start.line}:${opening.loc.start.column + 1}`;
         const sourceHash = hashSource(source);
         const locatorFingerprint = `fixture-${id}-${opening.start}`;
+        const selectionTargets = createSelectionTargets({
+          elementId: id,
+          parentElementId: parentId,
+          tagName: tag,
+          inputType: stringAttribute(opening, "type"),
+          textNodes: textTargets,
+          sourceRange: { start: opening.start, end: opening.end },
+        });
         const propertyReadOnlyReasons = {
           ...(textReadOnlyReason ? { textContent: textReadOnlyReason } : {}),
           ...(hrefReadOnlyReason ? { href: hrefReadOnlyReason } : {}),
           ...(targetReadOnlyReason ? { target: targetReadOnlyReason } : {}),
+          ...styleReadOnlyReasons,
         };
         const propertyBoundaryDecisions = Object.fromEntries(Object.keys(properties).map((property) => {
           const reason = propertyReadOnlyReasons[property] || null;
@@ -1672,7 +1979,9 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
           id,
           parentId,
           depth,
-          tag: tagName(opening),
+          tag,
+          elementFamily: selectionTargets.element.family,
+          selectionTargets,
           text: directText(node),
           classes,
           className: classAttribute.value.value,
@@ -1723,6 +2032,7 @@ export function parseSourceModel(source, { relativePath = "unknown.tsx" } = {}) 
   }
 
   visit(ast.program);
+  enforceTextDecorationPropagationBoundary(elements, elementById);
   if (elements.length === 0) {
     throw new Error("No editable elements found. Add stable data-vcc-id attributes to the fixture.");
   }
@@ -1779,17 +2089,38 @@ function liveModelFromAnalysis(source, analysis, {
       if (tokens.some((token) => token.includes("["))) return "literal";
       return "tailwind-theme";
     };
-    const editableProperties = entry.locatorStatus === "stable"
+    let editableProperties = entry.locatorStatus === "stable"
       ? LIVE_EDITABLE_PROPERTIES.filter((property) => {
           if (!details.properties[property]) return false;
           if (property === "textContent") return Boolean(details.editableText);
           if (property === "href") return Boolean(details.editableHref && entry.hrefLocatorIndependent);
           if (property === "target") return Boolean(details.editableTarget);
+          if (details.styleReadOnlyReasons?.[property]) return false;
           return styleWritable
             && propertyTokenSource(property, details.properties[property]) !== "css-variable";
         })
       : [];
+    const repeatStyleSafetyReason = entry.repeatStyleBinding
+      && !entry.repeatStyleBinding.stableKeyEvidence
+      ? createReadOnlyReason(
+          "AMBIGUOUS_SOURCE",
+          "当前重复列表只有实例序号和数量，没有可核对的稳定数据 Key，已停止实例样式写入。",
+        )
+      : null;
+    if (repeatStyleSafetyReason) {
+      editableProperties = editableProperties.filter((property) => (
+        ["textContent", "href", "target"].includes(property)
+      ));
+    }
     const sourceId = `${relativePath}:${opening.loc.start.line}:${opening.loc.start.column + 1}`;
+    const selectionTargets = createSelectionTargets({
+      elementId: id,
+      parentElementId: parentId,
+      tagName: tag,
+      inputType: stringAttribute(opening, "type"),
+      textNodes: details.textTargets,
+      sourceRange: { start: opening.start, end: opening.end },
+    });
     const authoredPropertyOwners = Object.fromEntries(Object.entries(details.properties)
           .filter(([property]) => ["textContent", "href", "target"].includes(property) || Boolean(staticClassName))
           .filter(([, definition]) => definition.scopes && Object.keys(definition.scopes).length > 0)
@@ -1840,7 +2171,9 @@ function liveModelFromAnalysis(source, analysis, {
             ? hrefReadOnlyReason
             : property === "target"
               ? details.targetReadOnlyReason
-            : null,
+              : details.styleReadOnlyReasons?.[property]
+                ? details.styleReadOnlyReasons[property]
+              : repeatStyleSafetyReason,
       })]));
     const propertyBoundaryDecisions = Object.fromEntries(Object.keys(details.properties).map((property) => {
       const reason = propertyReadOnlyReasons[property] || null;
@@ -1876,6 +2209,8 @@ function liveModelFromAnalysis(source, analysis, {
       parentId,
       depth,
       tag,
+      elementFamily: selectionTargets.element.family,
+      selectionTargets,
       text: directText(node),
       classes,
       className: staticClassName ? staticClassName.value : null,
@@ -1956,6 +2291,7 @@ function liveModelFromAnalysis(source, analysis, {
       };
     }
   }
+  enforceTextDecorationPropagationBoundary(elements, elementById);
   return {
     sourceHash,
     elements,
@@ -1983,6 +2319,13 @@ export function instrumentLiveSource(source, {
     const { opening, tag, id } = entry;
     const insertionPoint = opening.end - (opening.selfClosing ? 2 : 1);
     editor.appendLeft(insertionPoint, ` data-vcc-source-id="${id}"`);
+    const stableKeyExpression = entry.repeatStyleBinding?.stableKeyEvidence?.expressionSource;
+    if (stableKeyExpression) {
+      editor.appendLeft(
+        insertionPoint,
+        ` data-vcc-repeat-key={String(${stableKeyExpression})}`,
+      );
+    }
     if (injectBridge && tag === "body" && !bridgeInjected) {
       editor.appendLeft(opening.end, '<script src="/__vcc/bridge.js" defer></script>');
       bridgeInjected = true;
@@ -2209,10 +2552,7 @@ function updateComponentCallsiteClassName(source, {
   let beforeToken = null;
   if (candidate && ["jsx-string-attribute", "jsx-static-template"].includes(candidate.kind)) {
     const tokens = candidate.value.trim().split(/\s+/).filter(Boolean);
-    const currentIndex = tokens.findIndex((fullToken) => {
-      const parsed = splitResponsiveToken(fullToken);
-      return parsed.breakpoint === breakpoint && definition.tokenPattern.test(parsed.token);
-    });
+    const currentIndex = styleTokenIndex(tokens, property, breakpoint);
     beforeToken = currentIndex >= 0 ? tokens[currentIndex] : null;
     if (beforeToken !== afterToken) {
       if (currentIndex >= 0) tokens[currentIndex] = afterToken;
@@ -2245,42 +2585,71 @@ export function updateComponentCallsiteStyleSources({
   property,
   value,
   breakpoint = "base",
+  updates = null,
 }) {
-  if (!BREAKPOINTS.some((candidate) => candidate.id === breakpoint)) {
-    throw new Error(`Unsupported breakpoint: ${breakpoint}`);
+  const normalizedUpdates = Array.isArray(updates) && updates.length
+    ? updates
+    : [{ property, value, breakpoint }];
+  for (const update of normalizedUpdates) {
+    if (!BREAKPOINTS.some((candidate) => candidate.id === (update.breakpoint || "base"))) {
+      throw new Error(`Unsupported breakpoint: ${update.breakpoint}`);
+    }
   }
   const sameSource = definitionSourcePath === callsiteSourcePath;
-  const callsiteChange = updateComponentCallsiteClassName(callsiteSource, {
-    sourceStart: callsiteSourceStart,
-    property,
-    value,
-    breakpoint,
-  });
-  const definitionInput = sameSource ? callsiteChange.source : definitionSource;
+  let nextCallsiteSource = callsiteSource;
+  const callsiteChanges = [];
+  for (const update of normalizedUpdates) {
+    const change = updateComponentCallsiteClassName(nextCallsiteSource, {
+      sourceStart: callsiteSourceStart,
+      property: update.property,
+      value: update.value,
+      breakpoint: update.breakpoint || "base",
+    });
+    nextCallsiteSource = change.source;
+    callsiteChanges.push({
+      ...change,
+      property: update.property,
+      value: update.value,
+      breakpoint: update.breakpoint || "base",
+    });
+  }
+  const definitionInput = sameSource ? nextCallsiteSource : definitionSource;
   const definitionChange = updateComponentDefinitionClassName(definitionInput, {
     componentName,
     rootSourceStart: definitionRootSourceStart,
   });
   const finalDefinitionSource = definitionChange.source;
-  const finalCallsiteSource = sameSource ? finalDefinitionSource : callsiteChange.source;
+  const finalCallsiteSource = sameSource ? finalDefinitionSource : nextCallsiteSource;
+  const primary = callsiteChanges[0];
+  const instanceOverride = {
+    version: "InstanceOverrideTarget/v1",
+    strategy: "component-callsite-class",
+    componentName,
+    definitionSourcePath,
+    callsiteSourcePath,
+    callsiteSourceId,
+  };
   return {
     definitionSource: finalDefinitionSource,
     callsiteSource: finalCallsiteSource,
-    changed: definitionChange.changed || callsiteChange.changed,
+    changed: definitionChange.changed || callsiteChanges.some((change) => change.changed),
     elementId,
-    property,
-    breakpoint,
-    value,
-    beforeToken: callsiteChange.beforeToken,
-    afterToken: callsiteChange.afterToken,
-    instanceOverride: {
-      version: "InstanceOverrideTarget/v1",
-      strategy: "component-callsite-class",
-      componentName,
-      definitionSourcePath,
-      callsiteSourcePath,
-      callsiteSourceId,
-    },
+    property: primary.property,
+    breakpoint: primary.breakpoint,
+    value: primary.value,
+    beforeToken: primary.beforeToken,
+    afterToken: primary.afterToken,
+    instanceOverride,
+    changes: callsiteChanges.map((change) => ({
+      elementId,
+      property: change.property,
+      breakpoint: change.breakpoint,
+      value: change.value,
+      beforeToken: change.beforeToken,
+      afterToken: change.afterToken,
+      changed: change.changed,
+      instanceOverride,
+    })),
   };
 }
 
@@ -2294,6 +2663,11 @@ function repeatStyleCandidate(element, runtimeInstancePath) {
   const candidate = binding.candidates?.find(
     (entry) => entry.candidateIndex === repeatInstance.instanceIndex,
   );
+  if (
+    !binding.stableKeyEvidence
+    || !repeatInstance.stableKey
+    || candidate?.stableKey !== repeatInstance.stableKey
+  ) return null;
   return candidate?.collectionName ? { binding, candidate } : null;
 }
 
@@ -2308,7 +2682,18 @@ function updateRepeatedInstanceStyle(source, element, {
   breakpoint,
   runtimeInstancePath,
 }) {
+  const repeatBinding = element.repeatStyleBinding || element.textDataBinding;
+  if (repeatBinding?.repeatRootElementId && !repeatBinding.stableKeyEvidence) {
+    const error = new Error("当前重复列表没有可核对的稳定数据 Key，已停止实例样式写入。");
+    error.code = "BOUNDARY_SAFETY_BLOCKED";
+    throw error;
+  }
   const repeatTarget = repeatStyleCandidate(element, runtimeInstancePath);
+  if (repeatBinding?.repeatRootElementId && !repeatTarget) {
+    const error = new Error("运行时稳定 Key 与静态数据候选项不一致，已停止实例样式写入。");
+    error.code = "BOUNDARY_SAFETY_BLOCKED";
+    throw error;
+  }
   if (!repeatTarget) return null;
   const { binding, candidate } = repeatTarget;
   const definition = STYLE_DEFINITIONS[property];
@@ -2341,14 +2726,8 @@ function updateRepeatedInstanceStyle(source, element, {
     }
   }
 
-  const currentOverrideIndex = overrideTokens.findIndex((fullToken) => {
-    const parsed = splitResponsiveToken(fullToken);
-    return parsed.breakpoint === breakpoint && definition.tokenPattern.test(parsed.token);
-  });
-  const sharedIndex = element.classes.findIndex((fullToken) => {
-    const parsed = splitResponsiveToken(fullToken);
-    return parsed.breakpoint === breakpoint && definition.tokenPattern.test(parsed.token);
-  });
+  const currentOverrideIndex = styleTokenIndex(overrideTokens, property, breakpoint);
+  const sharedIndex = styleTokenIndex(element.classes, property, breakpoint);
   const beforeToken = currentOverrideIndex >= 0
     ? overrideTokens[currentOverrideIndex]
     : sharedIndex >= 0 ? element.classes[sharedIndex] : null;
@@ -2409,6 +2788,7 @@ function updateRepeatedInstanceStyle(source, element, {
       candidateIndex: candidate.candidateIndex,
       collectionName: candidate.collectionName,
       itemIndex: candidate.itemIndex,
+      stableKey: candidate.stableKey,
     },
   };
 }
@@ -2609,10 +2989,7 @@ function updateElementStyleSource(source, element, {
   const rawAfterToken = tokenForValue(property, value);
   const afterToken = breakpoint === "base" ? rawAfterToken : `${breakpoint}:${rawAfterToken}`;
   const classes = [...element.classes];
-  const currentIndex = classes.findIndex((fullToken) => {
-    const parsed = splitResponsiveToken(fullToken);
-    return parsed.breakpoint === breakpoint && definition.tokenPattern.test(parsed.token);
-  });
+  const currentIndex = styleTokenIndex(classes, property, breakpoint);
   const beforeToken = currentIndex === -1 ? null : classes[currentIndex];
   if (beforeToken === afterToken) {
     return { changed: false, source, beforeToken, afterToken, elementId, property, breakpoint, value };
@@ -2759,6 +3136,7 @@ function inlineStyle(element, width) {
     columnGap: styleValue(element, "columnGap", width) != null ? `${styleValue(element, "columnGap", width)}px` : undefined,
     borderRadius: styleValue(element, "borderRadius", width) != null ? `${styleValue(element, "borderRadius", width)}px` : undefined,
     background: styleValue(element, "backgroundColor", width) || undefined,
+    color: styleValue(element, "color", width) || colorFromClass(classes, "text", classes.includes("text-white") ? "#ffffff" : undefined),
     left: styleValue(element, "left", width) != null ? `${styleValue(element, "left", width)}px` : undefined,
     right: styleValue(element, "right", width) != null ? `${styleValue(element, "right", width)}px` : undefined,
     top: styleValue(element, "top", width) != null ? `${styleValue(element, "top", width)}px` : undefined,
@@ -2771,12 +3149,15 @@ function inlineStyle(element, width) {
     paddingRight: styleValue(element, "paddingRight", width) != null ? `${styleValue(element, "paddingRight", width)}px` : undefined,
     paddingTop: styleValue(element, "paddingTop", width) != null ? `${styleValue(element, "paddingTop", width)}px` : undefined,
     paddingBottom: styleValue(element, "paddingBottom", width) != null ? `${styleValue(element, "paddingBottom", width)}px` : undefined,
-    color: colorFromClass(classes, "text", classes.includes("text-white") ? "#ffffff" : undefined),
     fontSize: styleValue(element, "fontSize", width) != null ? `${styleValue(element, "fontSize", width)}px` : classes.includes("text-xs") ? "12px" : classes.includes("text-sm") ? "14px" : classes.includes("text-xl") ? "20px" : undefined,
-    fontWeight: classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined,
-    lineHeight: classes.includes("leading-6") ? "24px" : undefined,
-    letterSpacing: classes.includes("tracking-wide") ? ".06em" : undefined,
-    textTransform: classes.includes("uppercase") ? "uppercase" : undefined,
+    fontWeight: styleValue(element, "fontWeight", width) || (classes.includes("font-semibold") ? "600" : classes.includes("font-medium") ? "500" : undefined),
+    fontFamily: styleValue(element, "fontFamily", width),
+    lineHeight: styleValue(element, "lineHeight", width) != null ? `${styleValue(element, "lineHeight", width)}px` : classes.includes("leading-6") ? "24px" : undefined,
+    letterSpacing: styleValue(element, "letterSpacing", width) != null ? `${styleValue(element, "letterSpacing", width)}px` : classes.includes("tracking-wide") ? ".06em" : undefined,
+    textAlign: styleValue(element, "textAlign", width),
+    textDecorationLine: styleValue(element, "textDecoration", width),
+    textTransform: styleValue(element, "textTransform", width),
+    whiteSpace: styleValue(element, "whiteSpace", width),
     border: classes.includes("border") ? "1px solid #e2e8f0" : undefined,
     boxShadow: classes.includes("shadow-sm") ? "0 18px 42px rgba(15, 23, 42, .10)" : undefined,
     cursor: element.tag === "button" ? "pointer" : undefined,
@@ -2834,7 +3215,7 @@ export function renderPreviewDocument(source, {
       body { margin: 0; padding: 48px 32px; background: #f8fafc; color: #0f172a; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
       [data-vcc-id] { transition: outline-color .12s ease, box-shadow .12s ease; }
       [data-vcc-hover="true"] { outline: 1px solid #60a5fa !important; outline-offset: 2px; }
-      [data-vcc-selected="true"] { outline: 2px solid #2563eb !important; outline-offset: 2px; }
+      html[data-vcc-interaction-mode="edit"] ::selection { background: transparent !important; color: inherit !important; }
       html[data-vcc-space-pan="true"], html[data-vcc-space-pan="true"] * { cursor: grab !important; }
       html[data-vcc-frame-panning="true"], html[data-vcc-frame-panning="true"] * { cursor: grabbing !important; }
       .vcc-gap-handle { position: fixed; z-index: 9999; display: grid; place-items: center; min-width: 18px; min-height: 12px; border: 1px solid rgba(124, 58, 237, .55); border-radius: 4px; background: rgba(139, 92, 246, .20); color: #5b21b6; font: 9px/1 Inter, system-ui, sans-serif; cursor: ns-resize; user-select: none; }
@@ -2847,11 +3228,15 @@ export function renderPreviewDocument(source, {
     <script>
       (() => {
         ${canvasGeometryRuntimeSource()}
+        const runtimeTextRangesFromChildNodes = ${runtimeTextRangesFromChildNodes.toString()};
+        const createStylePreviewSessionController = ${createStylePreviewSessionController.toString()};
+        const fixturePreviewStyleProperties = new Set(${JSON.stringify(PREVIEW_STYLE_PROPERTY_NAMES)});
         const frameId = ${JSON.stringify(frameId)};
         const platform = navigator.userAgentData?.platform || navigator.platform || "";
         const isApplePlatform = /Mac|iPhone|iPad|iPod/i.test(platform);
         let depth = 0;
         let selectedId = null;
+        let selectedSelectionTarget = null;
         let hoverTarget = null;
         let interactionMode = "edit";
         let absoluteDrag = null;
@@ -2860,6 +3245,7 @@ export function renderPreviewDocument(source, {
         let frameTreeTimer = null;
         let frameTreeSignature = "";
         let navigationSignature = "";
+        const stylePreviewSessions = createStylePreviewSessionController();
 
         function editablePath(target) {
           const path = [];
@@ -2873,6 +3259,11 @@ export function renderPreviewDocument(source, {
 
         function post(type, payload = {}) {
           parent.postMessage({ type, frameId, ...payload }, "*");
+        }
+
+        function clearNativeTextSelection() {
+          const selection = globalThis.getSelection?.();
+          if (selection?.rangeCount) selection.removeAllRanges();
         }
 
         function navigationSnapshot(reason) {
@@ -2933,6 +3324,209 @@ export function renderPreviewDocument(source, {
           return String(explicit || direct || "").replace(/\\s+/g, " ").trim().slice(0, 80);
         }
 
+        function fixtureRuntimeId(element) {
+          const id = element?.dataset?.vccId || "";
+          return id ? frameId + ":" + id : null;
+        }
+
+        function fixtureRuntimeTextRanges(element) {
+          if (!element) return [];
+          const ownerRuntimeId = fixtureRuntimeId(element);
+          return runtimeTextRangesFromChildNodes(element.childNodes).map((range) => ({
+            ...range,
+            runtimeTextId: ownerRuntimeId + ":text:" + range.directTextIndex,
+          }));
+        }
+
+        function fixtureRuntimePath(element) {
+          const result = [];
+          let current = element || null;
+          while (current) {
+            const elementId = current.dataset?.vccId || null;
+            if (elementId) {
+              result.unshift({
+                elementId,
+                runtimeId: fixtureRuntimeId(current),
+                instanceIndex: 0,
+                instanceCount: 1,
+                runtimeValue: runtimeText(current),
+                runtimeTextRanges: fixtureRuntimeTextRanges(current),
+                runtimeProperties: {},
+                stableKey: null,
+              });
+            }
+            current = current.parentElement?.closest?.("[data-vcc-id]") || null;
+          }
+          return result;
+        }
+
+        const typographySourceFields = [
+          ["fontFamily", "font-family"],
+          ["fontSize", "font-size"],
+          ["fontWeight", "font-weight"],
+          ["lineHeight", "line-height"],
+          ["letterSpacing", "letter-spacing"],
+          ["color", "color"],
+          ["textAlign", "text-align"],
+          ["textDecoration", "text-decoration-line", "textDecorationLine"],
+          ["textTransform", "text-transform"],
+          ["whiteSpace", "white-space"],
+        ];
+
+        function boundedRuntimeText(value, limit = 160) {
+          return String(value || "").replace(/\\s+/g, " ").trim().slice(0, limit);
+        }
+
+        function fixtureTypographySource(element, field, property, computedField = field) {
+          const computedValue = boundedRuntimeText(getComputedStyle(element)[computedField], 120);
+          if (field === "textDecoration") {
+            let directOwner = null;
+            let current = element;
+            while (current instanceof Element) {
+              const line = boundedRuntimeText(
+                current.style?.getPropertyValue?.("text-decoration-line"),
+                120,
+              ).toLowerCase();
+              if (current === element && line) directOwner = current;
+              if (current !== element && line && line !== "none") {
+                return {
+                  property: field,
+                  origin: "propagated-from-ancestor",
+                  value: line,
+                  ownerSourceId: boundedRuntimeText(current.dataset?.vccSource, 120) || null,
+                  ownerTag: boundedRuntimeText(current.tagName?.toLowerCase(), 32) || null,
+                };
+              }
+              current = current.parentElement;
+            }
+            if (directOwner) {
+              return {
+                property: field,
+                origin: "direct",
+                value: computedValue,
+                ownerSourceId: boundedRuntimeText(directOwner.dataset?.vccSource, 120) || null,
+                ownerTag: boundedRuntimeText(directOwner.tagName?.toLowerCase(), 32) || null,
+              };
+            }
+            return {
+              property: field,
+              origin: "browser-default",
+              value: computedValue,
+              ownerSourceId: null,
+              ownerTag: null,
+            };
+          }
+          let current = element;
+          while (current instanceof Element) {
+            const direct = boundedRuntimeText(current.style?.getPropertyValue?.(property), 120)
+              || (
+                property.startsWith("font-") || property === "line-height"
+                  ? boundedRuntimeText(current.style?.getPropertyValue?.("font"), 120)
+                  : property === "text-decoration-line"
+                    ? boundedRuntimeText(current.style?.getPropertyValue?.("text-decoration"), 120)
+                  : ""
+              );
+            if (direct) {
+              return {
+                property: field,
+                origin: current === element ? "direct" : "inherited",
+                value: computedValue,
+                ownerSourceId: boundedRuntimeText(current.dataset?.vccSource, 120) || null,
+                ownerTag: boundedRuntimeText(current.tagName?.toLowerCase(), 32) || null,
+              };
+            }
+            current = current.parentElement;
+          }
+          return {
+            property: field,
+            origin: "browser-default",
+            value: computedValue,
+            ownerSourceId: null,
+            ownerTag: null,
+          };
+        }
+
+        function fixtureAccessibleNameSource(element) {
+          const explicit = boundedRuntimeText(element.getAttribute("aria-label"), 160);
+          if (explicit) return { value: explicit, source: "aria-label" };
+          if (element.hasAttribute("aria-label")) return { value: "", source: "unproven" };
+          const labelledBy = boundedRuntimeText(element.getAttribute("aria-labelledby"), 160);
+          if (labelledBy) {
+            const value = boundedRuntimeText(
+              labelledBy.split(/\\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" "),
+              160,
+            );
+            return value
+              ? { value, source: "aria-labelledby" }
+              : { value: "", source: "unproven" };
+          }
+          const tag = element.tagName?.toUpperCase() || "";
+          const inputType = tag === "INPUT"
+            ? boundedRuntimeText(element.getAttribute("type"), 40).toLowerCase()
+            : "";
+          const altEligible = tag === "IMG" || tag === "AREA" || (tag === "INPUT" && inputType === "image");
+          const alt = altEligible ? boundedRuntimeText(element.getAttribute("alt"), 160) : "";
+          if (alt) return { value: alt, source: "alt" };
+          if (altEligible && element.hasAttribute("alt")) return { value: "", source: "none" };
+          const labels = Array.from(element.labels || []);
+          const label = boundedRuntimeText(labels.map((entry) => entry.textContent || "").join(" "), 160);
+          if (label) return { value: label, source: "label" };
+          if (tag === "INPUT" && ["button", "submit", "reset"].includes(inputType)) {
+            const value = boundedRuntimeText(element.getAttribute("value"), 160);
+            return value ? { value, source: "value" } : { value: "", source: "unproven" };
+          }
+          const title = boundedRuntimeText(element.getAttribute("title"), 160);
+          if (title) return { value: title, source: "title" };
+          const text = boundedRuntimeText(element.textContent, 160);
+          const role = boundedRuntimeText(element.getAttribute("role"), 40).toLowerCase();
+          const nameFromContentTags = new Set([
+            "A", "BUTTON", "CAPTION", "H1", "H2", "H3", "H4", "H5", "H6",
+            "LABEL", "LEGEND", "OPTION", "SUMMARY", "TD", "TH",
+          ]);
+          const nameFromContentRoles = new Set([
+            "button", "cell", "checkbox", "columnheader", "gridcell", "heading",
+            "link", "menuitem", "option", "radio", "rowheader", "switch", "tab", "treeitem",
+          ]);
+          if (text && (nameFromContentTags.has(tag) || nameFromContentRoles.has(role))) {
+            return { value: text, source: "text-content" };
+          }
+          if (text || role || element.children.length > 0 || element.shadowRoot) {
+            return { value: text, source: "unproven" };
+          }
+          return { value: "", source: "none" };
+        }
+
+        function fixtureReadOnlySources(element, targetKind) {
+          const textTarget = targetKind === "text";
+          return {
+            version: 1,
+            typography: textTarget
+              ? typographySourceFields.map(([field, property, computedField]) => (
+                  fixtureTypographySource(element, field, property, computedField)
+                ))
+              : [],
+            accessibleName: textTarget ? null : fixtureAccessibleNameSource(element),
+          };
+        }
+
+        function postSelectedReadOnlySources() {
+          if (
+            interactionMode !== "edit"
+            || !selectedId
+            || !["element", "text"].includes(selectedSelectionTarget?.targetKind)
+            || !selectedSelectionTarget.targetId
+          ) return;
+          const element = document.querySelector('[data-vcc-id="' + CSS.escape(selectedId) + '"]');
+          if (!element) return;
+          post("vcc:selection-readonly-sources", {
+            elementId: selectedId,
+            runtimeId: fixtureRuntimeId(element),
+            targetId: selectedSelectionTarget.targetId,
+            targetKind: selectedSelectionTarget.targetKind,
+            sources: fixtureReadOnlySources(element, selectedSelectionTarget.targetKind),
+          });
+        }
+
         function collectFrameTree() {
           const nodes = [];
           for (const element of document.querySelectorAll("[data-vcc-id]")) {
@@ -2941,6 +3535,8 @@ export function renderPreviewDocument(source, {
             if (!id) continue;
             const rect = element.getBoundingClientRect();
             const computed = getComputedStyle(element);
+            const runtimeId = fixtureRuntimeId(element);
+            const textRanges = fixtureRuntimeTextRanges(element);
             nodes.push({
               id,
               parentId: path.at(-2) || null,
@@ -2952,6 +3548,17 @@ export function renderPreviewDocument(source, {
                 && computed.display !== "none"
                 && computed.visibility !== "hidden",
               instanceCount: 1,
+              instances: [{
+                index: 0,
+                runtimeId,
+                text: runtimeText(element),
+                runtimeTextRanges: textRanges,
+                runtimeProperties: {},
+                visible: rect.width > 0 && rect.height > 0
+                  && computed.display !== "none"
+                  && computed.visibility !== "hidden",
+                runtimePath: fixtureRuntimePath(element),
+              }],
             });
           }
           return nodes;
@@ -3029,19 +3636,26 @@ export function renderPreviewDocument(source, {
             ? document.querySelector('[data-vcc-id="' + CSS.escape(id) + '"]')
             : null,
         });
+        window.__VCC_GEOMETRY_DEBUG__ = () => geometry.debugSnapshot();
 
-        function markSelection(id) {
+        function markSelection(id, selectionTarget = selectedSelectionTarget) {
           clearAttribute("data-vcc-selected");
           selectedId = id;
+          selectedSelectionTarget = selectionTarget;
           if (interactionMode !== "edit") {
             removeGapHandles();
             geometry.setSelection(null);
             return;
           }
           const element = id ? document.querySelector('[data-vcc-id="' + CSS.escape(id) + '"]') : null;
-          if (element) element.dataset.vccSelected = "true";
           renderGapHandles(element);
-          geometry.setSelection(element ? { id } : null);
+          geometry.setSelection(element ? {
+            id,
+            targetKind: selectionTarget?.targetKind || "element",
+            directTextIndex: selectionTarget?.directTextIndex ?? null,
+            runtimeTextRange: selectionTarget?.runtimeTextRange || null,
+          } : null);
+          postSelectedReadOnlySources();
         }
 
         function removeGapHandles() {
@@ -3134,12 +3748,19 @@ export function renderPreviewDocument(source, {
           });
         }, { capture: true });
 
+        document.addEventListener("selectstart", (event) => {
+          if (interactionMode !== "edit" || event.target.closest?.("input, textarea, [contenteditable]")) return;
+          event.preventDefault();
+        }, { capture: true });
+
         document.addEventListener("dblclick", (event) => {
           if (interactionMode !== "edit") return;
           const path = editablePath(event.target);
           if (path.length === 0) return;
           event.preventDefault();
           event.stopPropagation();
+          clearNativeTextSelection();
+          requestAnimationFrame(clearNativeTextSelection);
           post("vcc:double-click", { path });
         });
 
@@ -3200,6 +3821,7 @@ export function renderPreviewDocument(source, {
             post("vcc:frame-activate");
           }
           if (interactionMode !== "edit" || event.button !== 0 || spacePanPressed || framePan || event.target.closest?.(".vcc-gap-handle")) return;
+          clearNativeTextSelection();
           const path = editablePath(event.target);
           if (path.length === 0) {
             post("vcc:clear-selection");
@@ -3239,7 +3861,7 @@ export function renderPreviewDocument(source, {
           }
           if (event.data.type === "vcc:set-selection") {
             depth = event.data.depth || 0;
-            markSelection(event.data.elementId || null);
+            markSelection(event.data.elementId || null, event.data.selectionTarget || null);
             return;
           }
           if (event.data.type === "vcc:set-interaction-mode") {
@@ -3288,16 +3910,75 @@ export function renderPreviewDocument(source, {
           if (event.data.type === "vcc:preview-style") {
             const element = document.querySelector('[data-vcc-id="' + CSS.escape(event.data.elementId || "") + '"]');
             const property = String(event.data.property || "");
-            const allowed = new Set(["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "rowGap", "columnGap"]);
-            if (element && allowed.has(property)) element.style[property] = String(event.data.value ?? "");
+            const previewSessionId = String(event.data.previewSessionId || "");
+            if (element && fixturePreviewStyleProperties.has(property) && previewSessionId) {
+              stylePreviewSessions.begin(
+                element,
+                property,
+                previewSessionId,
+                event.data.value,
+                property === "textDecoration" ? "textDecorationLine" : property,
+              );
+            }
             geometry.refresh();
+            if (property === "whiteSpace") scheduleFrameTree();
+            return;
+          }
+          if (event.data.type === "vcc:cancel-style-preview") {
+            const element = document.querySelector('[data-vcc-id="' + CSS.escape(event.data.elementId || "") + '"]');
+            const property = String(event.data.property || "");
+            const previewSessionId = String(event.data.previewSessionId || "");
+            if (element && fixturePreviewStyleProperties.has(property) && previewSessionId) {
+              stylePreviewSessions.cancel(element, property, previewSessionId);
+            }
+            geometry.refresh();
+            if (property === "whiteSpace") scheduleFrameTree();
             return;
           }
           if (event.data.type !== "vcc:update-preview") return;
+          const stylePreviewAdoptions = Array.isArray(event.data.stylePreviewAdoptions)
+            ? event.data.stylePreviewAdoptions
+            : [];
           for (const update of event.data.elements || []) {
             const element = document.querySelector('[data-vcc-id="' + CSS.escape(update.id) + '"]');
             if (!element) continue;
+            for (const adoption of stylePreviewAdoptions) {
+              const property = String(adoption?.property || "");
+              const previewSessionId = String(adoption?.previewSessionId || "");
+              if (
+                adoption?.elementId !== update.id
+                || !fixturePreviewStyleProperties.has(property)
+                || !previewSessionId
+              ) continue;
+              const committedValue = property === "backgroundColor"
+                ? update.styles?.background
+                : property === "textDecoration"
+                  ? update.styles?.textDecorationLine
+                  : update.styles?.[property];
+              stylePreviewSessions.adopt(
+                element,
+                property,
+                previewSessionId,
+                committedValue ?? "",
+              );
+            }
             for (const [property, value] of Object.entries(update.styles || {})) {
+              const sessionProperty = property === "background"
+                ? "backgroundColor"
+                : property === "textDecorationLine"
+                  ? "textDecoration"
+                  : property;
+              const blockedByActiveShorthand = (
+                property.startsWith("padding")
+                && stylePreviewSessions.activeSessionId(element, "padding")
+              ) || (
+                ["gap", "rowGap", "columnGap"].includes(property)
+                && stylePreviewSessions.activeSessionId(element, "gap")
+              );
+              if (
+                blockedByActiveShorthand
+                || stylePreviewSessions.activeSessionId(element, sessionProperty)
+              ) continue;
               element.style[property] = value || "";
             }
             if (update.text != null) {

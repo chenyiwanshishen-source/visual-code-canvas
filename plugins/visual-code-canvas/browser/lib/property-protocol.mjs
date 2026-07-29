@@ -1,6 +1,15 @@
 import { z } from "zod";
 
-export const PROPERTY_PROTOCOL_VERSION = 4;
+import {
+  ELEMENT_FAMILIES,
+  TEXT_CAPABLE_ELEMENT_FAMILIES,
+  elementFamilyForTag,
+  propertyAppliesToSelectionTarget,
+  targetKindForProperty,
+} from "../public/selection-targets.js";
+import { TEXT_ENUM_TAILWIND_TOKENS } from "../public/text-style-utilities.js";
+
+export const PROPERTY_PROTOCOL_VERSION = 5;
 
 export const BOUNDARY_RESULTS = [
   "DIRECT",
@@ -31,6 +40,7 @@ export const BREAKPOINTS = [
   { id: "md", label: "md", minWidth: 768 },
   { id: "lg", label: "lg", minWidth: 1024 },
   { id: "xl", label: "xl", minWidth: 1280 },
+  { id: "2xl", label: "2xl", minWidth: 1536 },
 ];
 
 const BREAKPOINT_IDS = new Set(BREAKPOINTS.map((breakpoint) => breakpoint.id));
@@ -53,6 +63,10 @@ export const PropertyDefinitionSchema = z.object({
   }),
   sourceAdapters: z.array(z.string().min(1)).min(1),
   supportedContexts: z.array(z.string().min(1)).min(1),
+  allowedTargetKinds: z.array(z.enum(["element", "text", "component"])).min(1),
+  allowedElementFamilies: z.array(z.enum(ELEMENT_FAMILIES)).min(1),
+  ownership: z.enum(["self", "text-presentation-owner", "parent-layout", "inherited"]),
+  inheritance: z.enum(["none", "computed-on-target", "from-ancestor"]),
   fixtureWritable: z.boolean(),
   liveWritable: z.boolean(),
   maturity: z.enum(["fixture", "live"]),
@@ -98,6 +112,8 @@ export const WriteTargetSchema = z.object({
     strategy: z.literal("runtime-instance-path"),
     repeatRootElementId: z.string().min(1),
     candidateCount: z.number().int().positive(),
+    stableKeyRequired: z.boolean(),
+    stableKeyProperty: z.string().min(1).nullable(),
   }).nullable().default(null),
 });
 
@@ -151,6 +167,7 @@ export const BoundaryEvidenceSchema = z.object({
       repeatRootElementId: z.string().min(1).optional(),
       instanceIndex: z.number().int().nonnegative().optional(),
       instanceCount: z.number().int().positive().optional(),
+      stableKey: z.string().min(1).optional(),
     })),
   propertyEvidence: boundaryEvidenceItemSchema(
     z.object({ property: z.string().min(1), definitionId: z.string().min(1) }),
@@ -159,7 +176,11 @@ export const BoundaryEvidenceSchema = z.object({
     z.object({ sourcePath: z.string().min(1), sourceKind: z.string().min(1) }),
   ),
   ownershipEvidence: boundaryEvidenceItemSchema(
-    z.object({ sourcePath: z.string().min(1), projectOwned: z.literal(true) }),
+    z.object({
+      sourcePath: z.string().min(1),
+      projectOwned: z.literal(true),
+      ownerElementId: z.string().min(1),
+    }),
   ),
   adapterEvidence: boundaryEvidenceItemSchema(
     z.object({ adapterId: z.string().min(1), deterministic: z.literal(true) }),
@@ -305,12 +326,45 @@ const FONT_SIZE_VALUES = new Map([
   [72, "7xl"], [96, "8xl"], [128, "9xl"],
 ]);
 
+const FONT_WEIGHT_VALUES = new Map([
+  ["100", "thin"], ["200", "extralight"], ["300", "light"],
+  ["400", "normal"], ["500", "medium"], ["600", "semibold"],
+  ["700", "bold"], ["800", "extrabold"], ["900", "black"],
+]);
+
+const FONT_FAMILY_VALUES = new Map([
+  ["sans-serif", "sans"],
+  ["serif", "serif"],
+  ["monospace", "mono"],
+]);
+
+const LINE_HEIGHT_VALUES = new Map([
+  [12, "3"], [16, "4"], [20, "5"], [24, "6"], [28, "7"],
+  [32, "8"], [36, "9"], [40, "10"],
+]);
+
+const LETTER_SPACING_VALUES = new Map([[0, "normal"]]);
+const RELATIVE_LINE_HEIGHT_TOKENS = ["none", "tight", "snug", "normal", "relaxed", "loose"];
+const RELATIVE_LETTER_SPACING_TOKENS = ["tighter", "tight", "wide", "wider", "widest"];
+
 const COLOR_VALUES = new Map([
   ["#ffffff", "white"], ["#f8fafc", "slate-50"], ["#f0fdf4", "green-50"],
   ["#ecfdf5", "emerald-50"], ["#eff6ff", "blue-50"], ["#f5f3ff", "violet-50"],
   ["#0f172a", "slate-900"], ["#059669", "emerald-600"], ["#2563eb", "blue-600"],
   ["#7c3aed", "violet-600"],
 ]);
+
+const TEXT_ALIGN_VALUES = new Map([
+  ["start", "start"], ["left", "left"], ["center", "center"],
+  ["right", "right"], ["end", "end"], ["justify", "justify"],
+]);
+
+const TEXT_DECORATION_VALUES = new Map(Object.entries(TEXT_ENUM_TAILWIND_TOKENS.textDecoration));
+const TEXT_TRANSFORM_VALUES = new Map(Object.entries(TEXT_ENUM_TAILWIND_TOKENS.textTransform));
+const WHITE_SPACE_VALUES = new Map(
+  Object.entries(TEXT_ENUM_TAILWIND_TOKENS.whiteSpace)
+    .map(([value, token]) => [value, token.slice("whitespace-".length)]),
+);
 
 const ALIGN_ITEMS_VALUES = new Map([
   ["start", "start"], ["center", "center"], ["end", "end"],
@@ -336,14 +390,20 @@ function runtimeDefinition({
   max,
   step,
   allowNegative = false,
+  allowFractional = false,
+  tokenSuffixes = [],
+  bareTokens = false,
+  inheritance = group === "typography" ? "computed-on-target" : "none",
 }) {
   const control = kind === "enum" ? "select" : kind;
   const valueType = kind === "number" ? "number" : kind === "color" ? "color" : kind === "enum" ? "enum" : "string";
   const arbitrary = kind === "number"
-    ? "|\\[\\d+px\\]"
+    ? "\\[\\d+(?:\\.\\d+)?px\\]"
     : kind === "color"
-      ? "|\\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\]|\\[var\\(--[A-Za-z0-9_-]+\\)\\]"
+      ? "\\[#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\\]|\\[var\\(--[A-Za-z0-9_-]+\\)\\]"
       : "";
+  const tokenAlternatives = [...values.values(), ...tokenSuffixes, arbitrary].filter(Boolean).join("|");
+  const targetKind = targetKindForProperty(property);
   const definition = {
     id,
     property,
@@ -359,10 +419,21 @@ function runtimeDefinition({
     max,
     step,
     allowNegative,
+    allowFractional,
+    tokenSuffixes,
+    bareTokens,
     unit: kind === "number" ? "px" : "",
-    tokenPattern: new RegExp(`^${allowNegative ? "-?" : ""}${prefix}-(?:${[...values.values()].join("|")}${arbitrary})$`),
+    tokenPattern: new RegExp(
+      bareTokens
+        ? `^(?:${tokenAlternatives})$`
+        : `^${allowNegative ? "-?" : ""}${prefix}-(?:${tokenAlternatives})$`,
+    ),
     sourceAdapters: ["tailwind-static-class"],
     supportedContexts: ["base", "responsive-breakpoint"],
+    allowedTargetKinds: [targetKind],
+    allowedElementFamilies: targetKind === "text" ? TEXT_CAPABLE_ELEMENT_FAMILIES : ELEMENT_FAMILIES,
+    ownership: targetKind === "text" ? "text-presentation-owner" : "self",
+    inheritance,
     fixtureWritable: true,
     liveWritable,
     maturity: liveWritable ? "live" : "fixture",
@@ -384,6 +455,10 @@ export const TEXT_CONTENT_DEFINITION = {
   defaultValue: "",
   sourceAdapters: ["jsx-static-text", "jsx-static-data"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["text"],
+  allowedElementFamilies: TEXT_CAPABLE_ELEMENT_FAMILIES,
+  ownership: "text-presentation-owner",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -404,6 +479,10 @@ export const HREF_DEFINITION = {
   defaultValue: "",
   sourceAdapters: ["jsx-static-attribute"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["element"],
+  allowedElementFamilies: ["link"],
+  ownership: "self",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -424,6 +503,10 @@ export const TARGET_DEFINITION = {
   defaultValue: "_self",
   sourceAdapters: ["jsx-static-attribute"],
   supportedContexts: ["base"],
+  allowedTargetKinds: ["element"],
+  allowedElementFamilies: ["link"],
+  ownership: "self",
+  inheritance: "none",
   fixtureWritable: true,
   liveWritable: true,
   maturity: "live",
@@ -447,7 +530,16 @@ export const STYLE_DEFINITIONS = {
   rowGap: runtimeDefinition({ id: "layout.row-gap", property: "rowGap", label: "行间距", group: "layout", kind: "number", prefix: "gap-y", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   columnGap: runtimeDefinition({ id: "layout.column-gap", property: "columnGap", label: "列间距", group: "layout", kind: "number", prefix: "gap-x", values: SPACING_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
   borderRadius: runtimeDefinition({ id: "border.radius", property: "borderRadius", label: "圆角", group: "border", kind: "number", prefix: "rounded", values: RADIUS_VALUES, liveWritable: true, min: 0, max: 9999, step: 1 }),
+  fontFamily: runtimeDefinition({ id: "typography.font-family", property: "fontFamily", label: "字体", group: "typography", kind: "enum", prefix: "font", values: FONT_FAMILY_VALUES, defaultValue: "sans-serif", liveWritable: true }),
   fontSize: runtimeDefinition({ id: "typography.font-size", property: "fontSize", label: "字号", group: "typography", kind: "number", prefix: "text", values: FONT_SIZE_VALUES, defaultValue: 16, liveWritable: true, min: 0, max: 9999, step: 1 }),
+  fontWeight: runtimeDefinition({ id: "typography.font-weight", property: "fontWeight", label: "字重", group: "typography", kind: "enum", prefix: "font", values: FONT_WEIGHT_VALUES, defaultValue: "400", liveWritable: true }),
+  lineHeight: runtimeDefinition({ id: "typography.line-height", property: "lineHeight", label: "行高", group: "typography", kind: "number", prefix: "leading", values: LINE_HEIGHT_VALUES, defaultValue: 24, liveWritable: true, min: 0, max: 9999, step: 0.1, allowFractional: true, tokenSuffixes: RELATIVE_LINE_HEIGHT_TOKENS }),
+  letterSpacing: runtimeDefinition({ id: "typography.letter-spacing", property: "letterSpacing", label: "字间距", group: "typography", kind: "number", prefix: "tracking", values: LETTER_SPACING_VALUES, defaultValue: 0, liveWritable: true, min: -100, max: 100, step: 0.1, allowNegative: true, allowFractional: true, tokenSuffixes: RELATIVE_LETTER_SPACING_TOKENS }),
+  color: runtimeDefinition({ id: "typography.color", property: "color", label: "文字颜色", group: "typography", kind: "color", prefix: "text", values: COLOR_VALUES, defaultValue: "#0f172a", liveWritable: true }),
+  textAlign: runtimeDefinition({ id: "typography.text-align", property: "textAlign", label: "文字对齐", group: "typography", kind: "enum", prefix: "text", values: TEXT_ALIGN_VALUES, defaultValue: "start", liveWritable: true }),
+  textDecoration: runtimeDefinition({ id: "typography.text-decoration", property: "textDecoration", label: "文字装饰线", group: "typography", kind: "enum", prefix: "", values: TEXT_DECORATION_VALUES, defaultValue: "none", liveWritable: true, bareTokens: true, inheritance: "none" }),
+  textTransform: runtimeDefinition({ id: "typography.text-transform", property: "textTransform", label: "大小写", group: "typography", kind: "enum", prefix: "", values: TEXT_TRANSFORM_VALUES, defaultValue: "none", liveWritable: true, bareTokens: true }),
+  whiteSpace: runtimeDefinition({ id: "typography.white-space", property: "whiteSpace", label: "空白与换行", group: "typography", kind: "enum", prefix: "whitespace", values: WHITE_SPACE_VALUES, defaultValue: "normal", liveWritable: true }),
   left: runtimeDefinition({ id: "position.left", property: "left", label: "Left", group: "position", kind: "number", prefix: "left", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   right: runtimeDefinition({ id: "position.right", property: "right", label: "Right", group: "position", kind: "number", prefix: "right", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
   top: runtimeDefinition({ id: "position.top", property: "top", label: "Top", group: "position", kind: "number", prefix: "top", values: SPACING_VALUES, min: 0, max: 9999, step: 1 }),
@@ -482,7 +574,16 @@ const LIVE_PROPERTY_ORDER = [
   "rowGap",
   "columnGap",
   "backgroundColor",
+  "fontFamily",
   "fontSize",
+  "fontWeight",
+  "lineHeight",
+  "letterSpacing",
+  "color",
+  "textAlign",
+  "textDecoration",
+  "textTransform",
+  "whiteSpace",
   "alignItems",
   "justifyContent",
 ];
@@ -561,7 +662,9 @@ export const STATIC_TAILWIND_ADAPTER = {
   readToken(definition, token) {
     const negative = Boolean(definition.allowNegative && token.startsWith("-"));
     const normalizedToken = negative ? token.slice(1) : token;
-    const suffix = normalizedToken.slice(definition.prefix.length + 1);
+    const suffix = definition.bareTokens
+      ? normalizedToken
+      : normalizedToken.slice(definition.prefix.length + 1);
     for (const [value, candidate] of definition.values) {
       if (candidate === suffix) return negative ? -Number(value) : value;
     }
@@ -569,15 +672,16 @@ export const STATIC_TAILWIND_ADAPTER = {
       if (/^\[var\(--[A-Za-z0-9_-]+\)\]$/.test(suffix)) return suffix.slice(1, -1);
       return normalizeHexColor(suffix.slice(1, -1));
     }
-    const arbitraryPixel = suffix.match(/^\[(\d+)px\]$/);
+    const arbitraryPixel = suffix.match(/^\[(\d+(?:\.\d+)?)px\]$/);
     if (arbitraryPixel) return (negative ? -1 : 1) * Number(arbitraryPixel[1]);
     return null;
   },
   writeToken(definition, value) {
     const normalized = definition.kind === "number" ? Number(value) : String(value).toLowerCase();
     if (definition.kind === "number") {
-      if (!Number.isFinite(normalized) || !Number.isInteger(normalized) || normalized < definition.min || normalized > definition.max) {
-        throw new Error(`${definition.label} must be an integer from ${definition.min} to ${definition.max}${definition.unit}.`);
+      if (!Number.isFinite(normalized) || (!definition.allowFractional && !Number.isInteger(normalized)) || normalized < definition.min || normalized > definition.max) {
+        const precision = definition.allowFractional ? "number" : "integer";
+        throw new Error(`${definition.label} must be a ${precision} from ${definition.min} to ${definition.max}${definition.unit}.`);
       }
       const magnitude = Math.abs(normalized);
       const token = `${definition.prefix}-${definition.values.get(magnitude) || `[${magnitude}px]`}`;
@@ -591,7 +695,9 @@ export const STATIC_TAILWIND_ADAPTER = {
     if (!definition.values.has(normalized)) {
       throw new Error(`${definition.label} only supports: ${[...definition.values.keys()].join(", ")}${definition.unit}`);
     }
-    return `${definition.prefix}-${definition.values.get(normalized)}`;
+    return definition.bareTokens
+      ? definition.values.get(normalized)
+      : `${definition.prefix}-${definition.values.get(normalized)}`;
   },
 };
 
@@ -808,7 +914,7 @@ export function createDirectBoundaryDecision({
       },
       propertyEvidence: { property, definitionId },
       provenanceEvidence: { sourcePath, sourceKind },
-      ownershipEvidence: { sourcePath, projectOwned: true },
+      ownershipEvidence: { sourcePath, projectOwned: true, ownerElementId: elementId },
       adapterEvidence: { adapterId: sourceAdapter, deterministic: true },
       contextEvidence: {
         breakpoint: context?.breakpoint,
@@ -906,6 +1012,10 @@ function publicDefinition(definition) {
     },
     sourceAdapters: definition.sourceAdapters,
     supportedContexts: definition.supportedContexts,
+    allowedTargetKinds: definition.allowedTargetKinds,
+    allowedElementFamilies: definition.allowedElementFamilies,
+    ownership: definition.ownership,
+    inheritance: definition.inheritance,
     fixtureWritable: definition.fixtureWritable,
     liveWritable: definition.liveWritable,
     maturity: definition.maturity,
@@ -931,6 +1041,10 @@ export function publicStyleDefinitionsFromRegistry() {
       min: definition.min,
       max: definition.max,
       step: definition.step,
+      allowedTargetKinds: definition.allowedTargetKinds,
+      allowedElementFamilies: definition.allowedElementFamilies,
+      ownership: definition.ownership,
+      inheritance: definition.inheritance,
     },
   ]));
 }
@@ -949,6 +1063,8 @@ export function publicPropertyProtocol() {
       DeterministicBoundaryDecision: "DeterministicBoundaryDecision/v1",
       BoundaryEvidence: "BoundaryEvidence/v1",
       CapabilityFamilyRegistry: "CapabilityFamilyRegistry/v1",
+      SelectionTarget: "SelectionTarget/v1",
+      InspectorPropertyBoundary: "InspectorPropertyBoundary/v1",
       ValueOrigin: "ValueOrigin/v1",
       ValueProvenance: "ValueProvenance/v1",
     },
@@ -962,15 +1078,8 @@ export function publicPropertyProtocol() {
   };
 }
 
-function elementFamilyFor(element) {
-  const tag = String(element.tag || "").toLowerCase();
-  if (["a"].includes(tag)) return "link";
-  if (["img", "picture", "source", "video", "audio"].includes(tag)) return "media";
-  if (["svg", "path", "circle", "rect", "line", "polyline", "polygon"].includes(tag)) return "svg";
-  if (["input", "select", "textarea", "button", "option"].includes(tag)) return "form-control";
-  if (["iframe", "canvas"].includes(tag)) return "embedded";
-  if (["span", "p", "label", "strong", "em", "small", "h1", "h2", "h3", "h4", "h5", "h6"].includes(tag)) return "text";
-  return "container";
+export function elementFamilyFor(element) {
+  return element.elementFamily || elementFamilyForTag(element.tag, element.inputType);
 }
 
 function representationFor(element, property) {
@@ -1000,6 +1109,160 @@ function supportStatusForResult(result) {
   if (result === "MODE_REQUIRED" || result === "RETRYABLE_CONFLICT") return "planned";
   if (result === "SAFETY_BLOCKED") return "blocked";
   return "unsupported";
+}
+
+function coverageSelectionTargets(element) {
+  const elementTarget = element.selectionTargets?.element || {
+    targetId: element.id,
+    kind: "element",
+    family: elementFamilyFor(element),
+    ownerElementId: element.id,
+    presentationOwnerElementId: element.id,
+  };
+  const textTargets = Array.isArray(element.selectionTargets?.texts)
+    ? element.selectionTargets.texts
+    : element.selectionTargets?.text
+      ? [element.selectionTargets.text]
+      : [];
+  return [elementTarget, ...textTargets];
+}
+
+export function buildInspectorIntegrityReport({
+  elements,
+  definitions = PROPERTY_REGISTRY,
+} = {}) {
+  const counters = {
+    wrongPropertyDisplayCount: 0,
+    wrongOwnerCount: 0,
+    crossTargetPreviewCount: 0,
+    wrongGlobalPropagationCount: 0,
+  };
+  const samples = Object.fromEntries(
+    Object.keys(counters).map((counter) => [counter, []]),
+  );
+  const record = (counter, detail) => {
+    counters[counter] += 1;
+    if (samples[counter].length < 10) samples[counter].push(detail);
+  };
+  let checkedFieldCount = 0;
+  let checkedDecisionCount = 0;
+  let checkedContextOwnerCount = 0;
+  let ownerEvidenceMissingCount = 0;
+  let requiredOwnerEvidenceMissingCount = 0;
+
+  for (const element of elements || []) {
+    const targets = coverageSelectionTargets(element);
+    for (const [property, resolved] of Object.entries(element.properties || {})) {
+      if (!resolved) continue;
+      const definition = definitions[property];
+      if (!definition) continue;
+      const applicableTargetKinds = new Set();
+      for (const target of targets) {
+        if (!propertyAppliesToSelectionTarget(definition, target.kind, target.family)) continue;
+        checkedFieldCount += 1;
+        applicableTargetKinds.add(target.kind);
+        if (target.kind !== targetKindForProperty(property)) {
+          record("wrongPropertyDisplayCount", {
+            elementId: element.id,
+            property,
+            targetId: target.targetId,
+            targetKind: target.kind,
+            expectedTargetKind: targetKindForProperty(property),
+          });
+        }
+
+        const decision = element.propertyBoundaryDecisions?.[property] || null;
+        const authoredOwner = element.propertyOwners?.[property] || null;
+        const decisionOwnerElementId = decision?.result === "DIRECT"
+          ? decision.evidence?.ownershipEvidence?.details?.ownerElementId || null
+          : null;
+        const expectedOwnerElementId = target.kind === "text"
+          ? target.presentationOwnerElementId
+          : target.ownerElementId;
+        if (!authoredOwner?.ownerElementId && !decisionOwnerElementId) {
+          ownerEvidenceMissingCount += 1;
+          if (decision?.result === "DIRECT") requiredOwnerEvidenceMissingCount += 1;
+        } else {
+          const ownerCandidates = [
+            authoredOwner?.ownerElementId
+              ? { kind: authoredOwner.kind || "authored-property", ownerElementId: authoredOwner.ownerElementId }
+              : null,
+            decisionOwnerElementId
+              ? { kind: "boundary-decision", ownerElementId: decisionOwnerElementId }
+              : null,
+          ].filter(Boolean);
+          for (const owner of ownerCandidates) {
+            if (owner.ownerElementId === expectedOwnerElementId) continue;
+            record("wrongOwnerCount", {
+              elementId: element.id,
+              sourcePath: element.sourcePath || null,
+              property,
+              targetId: target.targetId,
+              targetKind: target.kind,
+              expectedOwnerElementId,
+              actualOwnerElementId: owner.ownerElementId,
+              ownerKind: owner.kind,
+            });
+          }
+        }
+      }
+      if (applicableTargetKinds.size > 1) {
+        record("crossTargetPreviewCount", {
+          elementId: element.id,
+          property,
+          targetKinds: [...applicableTargetKinds].sort(),
+        });
+      }
+
+      const decision = element.propertyBoundaryDecisions?.[property];
+      if (decision?.result !== "DIRECT") continue;
+      checkedDecisionCount += 1;
+      const contextEvidence = decision.evidence?.contextEvidence;
+      if (
+        contextEvidence?.status !== "proven"
+        || contextEvidence.details?.scope !== "instance"
+      ) {
+        record("wrongGlobalPropagationCount", {
+          elementId: element.id,
+          property,
+          contextEvidence: contextEvidence || null,
+        });
+      }
+    }
+    for (const [property, owner] of Object.entries(element.layoutPropertyOwners || {})) {
+      checkedContextOwnerCount += 1;
+      if (
+        owner?.kind === "parent-layout"
+        && owner.ownerElementId
+        && owner.ownerElementId === element.parentId
+      ) continue;
+      record("wrongOwnerCount", {
+        elementId: element.id,
+        sourcePath: element.sourcePath || null,
+        property,
+        targetId: element.selectionTargets?.element?.targetId || element.id,
+        targetKind: "element",
+        expectedOwnerElementId: element.parentId || null,
+        actualOwnerElementId: owner?.ownerElementId || null,
+        ownerKind: owner?.kind || null,
+        context: "parent-layout",
+      });
+    }
+  }
+
+  return {
+    protocol: "InspectorIntegrity/v1",
+    counters,
+    samples,
+    checkedFieldCount,
+    checkedDecisionCount,
+    checkedContextOwnerCount,
+    ownerEvidenceMissingCount,
+    requiredOwnerEvidenceMissingCount,
+    gatePassed: Object.values(counters).every((count) => count === 0)
+      && requiredOwnerEvidenceMissingCount === 0,
+    evidenceScope: "property-registry-model-projection",
+  };
 }
 
 export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
@@ -1062,13 +1325,22 @@ export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
       const status = supportStatusForResult(decision.result);
       const unit = {
         property,
+        selectionTargetKind: targetKindForProperty(property),
         elementFamily: elementFamilyFor(element),
         representation: representationFor(element, property),
         instancePattern: instancePatternFor(element),
         editContext: editContextFor(element, property),
         status,
       };
-      const unitKey = [unit.property, unit.elementFamily, unit.representation, unit.instancePattern, unit.editContext, unit.status].join("|");
+      const unitKey = [
+        unit.property,
+        unit.selectionTargetKind,
+        unit.elementFamily,
+        unit.representation,
+        unit.instancePattern,
+        unit.editContext,
+        unit.status,
+      ].join("|");
       const currentUnit = supportUnits.get(unitKey) || { ...unit, count: 0 };
       currentUnit.count += 1;
       supportUnits.set(unitKey, currentUnit);
@@ -1135,6 +1407,7 @@ export function buildPropertyCoverageReport({ mode, elements, fileCount = 1 }) {
         right.status,
       ].join("|"))),
     },
+    inspectorIntegrity: buildInspectorIntegrityReport({ elements }),
     liveEditableProperties: LIVE_EDITABLE_PROPERTIES,
     fixtureOnlyProperties: Object.values(PROPERTY_REGISTRY)
       .filter((definition) => definition.fixtureWritable && !definition.liveWritable)

@@ -27,16 +27,28 @@ async function requestJson(baseUrl, path, options) {
   return payload;
 }
 
-async function writeRadius(baseUrl, expectedHash, value) {
+async function writeRadius(baseUrl, state, value) {
+  const element = state.model?.elements?.find((candidate) => candidate.id === "card");
+  const target = element?.selectionTargets?.element;
+  if (!target) throw new Error("Recovery probe is missing ElementTarget evidence.");
   return requestJson(baseUrl, "/api/style", {
     method: "POST",
     body: JSON.stringify({
-      expectedHash,
+      expectedHash: state.sourceHash,
       elementId: "card",
       property: "borderRadius",
       value,
       breakpoint: "base",
       codeScope: "instance",
+      selectionTarget: {
+        version: 1,
+        targetId: target.targetId,
+        targetKind: target.kind,
+        elementFamily: target.family,
+        ownerElementId: target.ownerElementId,
+        presentationOwnerElementId: target.presentationOwnerElementId,
+        sourceRange: target.sourceRange,
+      },
     }),
   });
 }
@@ -48,7 +60,7 @@ try {
   runtime = await startVisualCodeCanvasBrowser({ projectDir, port: 0 });
   const originalPort = runtime.port;
   const firstState = await requestJson(runtime.url, "/api/state");
-  const firstWrite = await writeRadius(runtime.url, firstState.sourceHash, 13);
+  const firstWrite = await writeRadius(runtime.url, firstState, 13);
   if (!firstWrite.source.includes("rounded-[13px]")) {
     throw new Error("Numeric radius did not commit before the source-service restart.");
   }
@@ -79,7 +91,7 @@ try {
     throw new Error("Restart did not recover the same project and exact original source.");
   }
 
-  const recoveredWrite = await writeRadius(runtime.url, recoveredState.sourceHash, 14);
+  const recoveredWrite = await writeRadius(runtime.url, recoveredState, 14);
   if (!recoveredWrite.source.includes("rounded-[14px]")) {
     throw new Error("Numeric radius did not commit after source-service recovery.");
   }
@@ -89,7 +101,7 @@ try {
   }
 
   const health = await requestJson(runtime.url, "/api/health");
-  if (health.phase !== "M3-A4.9-selected-instance-geometry") {
+  if (health.phase !== "M3-A6.1-vanilla-web-runtime-complete") {
     throw new Error(`Recovery health phase is stale: ${health.phase}`);
   }
 
