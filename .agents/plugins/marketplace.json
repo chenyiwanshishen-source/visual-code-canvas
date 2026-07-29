@@ -1,0 +1,20 @@
+{
+  "name": "visual-code-canvas",
+  "interface": {
+    "displayName": "Visual Code Canvas"
+  },
+  "plugins": [
+    {
+      "name": "visual-code-canvas",
+      "source": {
+        "source": "local",
+        "path": "./plugins/visual-code-canvas"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
