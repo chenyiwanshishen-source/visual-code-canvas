@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -15,6 +16,7 @@ const tempRoot = await mkdtemp(resolve(tmpdir(), "visual-code-canvas-regression-
 
 const expectedNextlyCommit = "97b3fe2b2bf0a40cf3ca2350752f9aec42748867";
 const expectedTailadminCommit = "d3526b35fb7e579a4585129fe6eaa47f54ec9a0b";
+const expectedNextlyPatchSha256 = "b4442fa5aa9515b4637bda41da8009d26c1c9976900e50d1fcf66818eb423383";
 
 async function git(args, cwd) {
   const { stdout } = await execFileAsync("git", args, { cwd });
@@ -29,6 +31,15 @@ async function cloneFixedFixture(source, destination, commit) {
 }
 
 try {
+  const nextlyPatchSha256 = createHash("sha256")
+    .update(await readFile(nextlyPatch))
+    .digest("hex");
+  if (nextlyPatchSha256 !== expectedNextlyPatchSha256) {
+    throw new Error(
+      `Nextly patch SHA256 drifted: expected ${expectedNextlyPatchSha256}, received ${nextlyPatchSha256}`,
+    );
+  }
+
   const nextlyCopy = resolve(tempRoot, "nextly-template");
   const tailadminCopy = resolve(tempRoot, "tailadmin-nextjs");
   await cloneFixedFixture(nextlyRoot, nextlyCopy, expectedNextlyCommit);
@@ -79,6 +90,7 @@ try {
     nextly: {
       commit: expectedNextlyCommit,
       patchApplies: true,
+      patchSha256: nextlyPatchSha256,
       addedRoutes: expectedRoutes.length,
       callerWorkingTreeEntries: nextlyLocalStatus.split("\n").filter(Boolean).length,
     },

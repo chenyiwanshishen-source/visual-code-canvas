@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(here, "..");
-const workspaceRoot = resolve(pluginRoot, "../..");
+const workspaceRoot = process.env.VCC_WORKSPACE_ROOT
+  ? resolve(process.env.VCC_WORKSPACE_ROOT)
+  : resolve(pluginRoot, "../..");
 const expectedVersion = "0.2.1";
 const expectedMarketplace = "visual-code-canvas";
 const expectedPluginPath = "./plugins/visual-code-canvas";
@@ -111,6 +113,7 @@ if (!widgetResource.includes(`name: "visual-code-canvas", version: "${expectedVe
 }
 
 const requiredReadmeMarkers = [
+  "codex plugin remove visual-code-canvas@personal --json",
   "npm --prefix plugins/visual-code-canvas ci",
   "codex plugin marketplace add /absolute/path/to/visual-code-canvas",
   "codex plugin add visual-code-canvas@visual-code-canvas --json",
@@ -122,7 +125,19 @@ const requiredReadmeMarkers = [
 for (const marker of requiredReadmeMarkers) {
   if (!readme.includes(marker)) failures.push(`README is missing lifecycle command: ${marker}`);
 }
+const bashBlocks = [...readme.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1]);
+if (
+  bashBlocks.some((block) => block
+    .split("\n")
+    .some((line) => line.trim() === "codex plugin marketplace remove personal"))
+) {
+  failures.push("README must never tell users to remove the shared personal Marketplace");
+}
+if (!readme.includes("不要执行 `codex plugin marketplace remove personal`")) {
+  failures.push("README must explicitly preserve the shared personal Marketplace during migration");
+}
 const installOrder = [
+  "codex plugin remove visual-code-canvas@personal --json",
   "npm --prefix plugins/visual-code-canvas ci",
   "codex plugin marketplace add /absolute/path/to/visual-code-canvas",
   "codex plugin add visual-code-canvas@visual-code-canvas --json",

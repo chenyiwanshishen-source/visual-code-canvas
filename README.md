@@ -50,6 +50,14 @@ Visual Code Canvas（可视化代码画布）是在 Codex 内置 Browser 中运�
 
 需要 Git、Codex CLI 和 Node.js 20 或更高版本。推荐把 GitHub clone 作为本机 Marketplace 根目录；安装过程不需要 personal Marketplace 或用户目录软链接。
 
+如果 `codex plugin list --json` 仍显示旧的 `visual-code-canvas@personal`，先执行一次迁移：
+
+```bash
+codex plugin remove visual-code-canvas@personal --json
+```
+
+只移除旧 Visual Code Canvas 插件，不要执行 `codex plugin marketplace remove personal`；同一个 personal Marketplace 中可能还有其他插件。新安装或迁移完成后，继续执行下面的仓库 Marketplace 安装流程。
+
 ```bash
 git clone --recurse-submodules https://github.com/chenyiwanshishen-source/visual-code-canvas.git
 cd visual-code-canvas
