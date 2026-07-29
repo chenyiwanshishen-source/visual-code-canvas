@@ -50,6 +50,8 @@ git -C test-projects/nextly-template apply ../nextly-regression.patch
 
 本地子模块可能包含用户用于回归的未提交页面和组件修改。任何 Agent 必须先记录真实 `git status`，不得清理、覆盖、暂存或把当前 dirty 状态误写成固定基线已恢复。
 
+可移植基线只包含固定上游 Commit 与 `test-projects/nextly-regression.patch`。本机在补丁之外产生的响应式 class 或其他试验修改不进入换机安装合同，自动验收不得依赖它们。
+
 ## 版本证据归属
 
 - 当前交付范围与结果：[版本路线](../03-产品计划/版本路线.md)

@@ -46,17 +46,66 @@ Visual Code Canvas（可视化代码画布）是在 Codex 内置 Browser 中运�
 
 项目目前是 Alpha 阶段的工程验证版本，不把无法唯一定位或无法安全回滚的修改声明为可写能力。
 
-## 本地运行
+## 安装 Codex 插件
+
+需要 Git、Codex CLI 和 Node.js 20 或更高版本。推荐把 GitHub clone 作为本机 Marketplace 根目录；安装过程不需要 personal Marketplace 或用户目录软链接。
 
 ```bash
 git clone --recurse-submodules https://github.com/chenyiwanshishen-source/visual-code-canvas.git
 cd visual-code-canvas
+git submodule update --init --recursive
+git -C test-projects/nextly-template apply --check ../nextly-regression.patch
 git -C test-projects/nextly-template apply ../nextly-regression.patch
+npm --prefix plugins/visual-code-canvas ci
+codex plugin marketplace add /absolute/path/to/visual-code-canvas
+codex plugin add visual-code-canvas@visual-code-canvas
+codex plugin list --marketplace visual-code-canvas --json
+```
+
+把 `/absolute/path/to/visual-code-canvas` 替换为当前 clone 的绝对路径。安装成功后重新打开 Codex 或创建新任务，再使用：
+
+```text
+$visual-code-canvas:open-visual-code-canvas
+```
+
+安装缓存与源码 clone 相互独立；`codex plugin list` 中的版本、`installedPath` 和 `marketplaceSource` 应指向 `visual-code-canvas` Marketplace，而不是 `personal`。
+
+### 升级
+
+本地 clone Marketplace 不使用 `codex plugin marketplace upgrade`；该命令只刷新 Git Marketplace 快照。升级本仓库插件时更新 clone、重装依赖并重建插件缓存：
+
+```bash
+cd /absolute/path/to/visual-code-canvas
+git pull --ff-only
+git submodule update --init --recursive
+npm --prefix plugins/visual-code-canvas ci
+codex plugin remove visual-code-canvas@visual-code-canvas
+codex plugin add visual-code-canvas@visual-code-canvas
+codex plugin list --marketplace visual-code-canvas --json
+```
+
+完成后重新打开 Codex 或创建新任务，避免旧任务继续使用启动时加载的旧插件。
+
+### 卸载
+
+```bash
+codex plugin remove visual-code-canvas@visual-code-canvas
+codex plugin marketplace remove visual-code-canvas
+```
+
+卸载只移除 Codex 中的插件缓存与 Marketplace 配置，不删除本地 Git clone，也不修改导入过的前端项目。
+
+## 源码开发
+
+完成上面的 clone、子模块初始化、Nextly 补丁和 `npm ci` 后：
+
+```bash
 cd plugins/visual-code-canvas
-npm ci
 npm run check
 npm run dev:browser
 ```
+
+如果安装后 MCP 无法启动，先确认 `npm --prefix plugins/visual-code-canvas ci` 已成功，再重新执行插件 remove/add；不要用 personal Marketplace 软链接掩盖缺失依赖。
 
 ## 项目结构
 

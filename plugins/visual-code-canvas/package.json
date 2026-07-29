@@ -1,10 +1,13 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "check": "node --check ./browser/lib/build-identity.mjs && node --check ./browser/lib/canvas-geometry-runtime.mjs && node --check ./browser/lib/property-protocol.mjs && node --check ./browser/lib/runtime-selection.mjs && node --check ./browser/lib/source-model.mjs && node --check ./browser/lib/live-instrumentation.mjs && node --check ./browser/lib/project-runtime.mjs && node --check ./browser/lib/route-discovery.mjs && node --check ./browser/lib/technology-adapters.mjs && node --check ./browser/lib/vanilla-runtime.mjs && node --check ./browser/server.mjs && node --check ./browser/public/color-utils.js && node --check ./browser/public/design-layer-projection.js && node --check ./browser/public/selection-targets.js && node --check ./browser/public/text-style-utilities.js && node --check ./browser/public/url-utils.js && node --check ./browser/public/visual-freeze-lifecycle.js && node --check ./browser/public/app.js && node --check ./mcp/server.mjs && node --check ./mcp/lib/widget-resource.mjs && node --check ./scripts/check-docs.mjs && node --check ./scripts/check-public-boundary.mjs && node --check ./scripts/report-coverage.mjs && node --check ./scripts/probe-boundary.mjs && node --check ./scripts/probe-design-layer-projection.mjs && node --check ./scripts/probe-selection-targets.mjs && node --check ./scripts/probe-technology-adapters.mjs && node --check ./scripts/probe-vanilla-runtime.mjs && node --check ./scripts/probe-vanilla-assets.mjs && node --check ./scripts/probe-vanilla-security.mjs && node --check ./scripts/probe-browser.mjs && node --check ./scripts/probe-recovery.mjs && node --check ./scripts/probe-nextly-text.mjs && node --check ./scripts/probe-nextly-href.mjs && node --check ./scripts/probe-nextly-target.mjs && node --check ./scripts/probe-nextly-spacing.mjs && node --check ./scripts/probe-tailadmin-static-data.mjs && node --check ./scripts/probe-mcp.mjs",
+    "check": "node --check ./browser/lib/build-identity.mjs && node --check ./browser/lib/canvas-geometry-runtime.mjs && node --check ./browser/lib/property-protocol.mjs && node --check ./browser/lib/runtime-selection.mjs && node --check ./browser/lib/source-model.mjs && node --check ./browser/lib/live-instrumentation.mjs && node --check ./browser/lib/project-runtime.mjs && node --check ./browser/lib/route-discovery.mjs && node --check ./browser/lib/technology-adapters.mjs && node --check ./browser/lib/vanilla-runtime.mjs && node --check ./browser/server.mjs && node --check ./browser/public/color-utils.js && node --check ./browser/public/design-layer-projection.js && node --check ./browser/public/selection-targets.js && node --check ./browser/public/text-style-utilities.js && node --check ./browser/public/url-utils.js && node --check ./browser/public/visual-freeze-lifecycle.js && node --check ./browser/public/app.js && node --check ./mcp/server.mjs && node --check ./mcp/lib/widget-resource.mjs && node --check ./scripts/check-docs.mjs && node --check ./scripts/check-public-boundary.mjs && node --check ./scripts/report-coverage.mjs && node --check ./scripts/probe-marketplace-install.mjs && node --check ./scripts/probe-regression-fixtures.mjs && node --check ./scripts/probe-boundary.mjs && node --check ./scripts/probe-design-layer-projection.mjs && node --check ./scripts/probe-selection-targets.mjs && node --check ./scripts/probe-technology-adapters.mjs && node --check ./scripts/probe-vanilla-runtime.mjs && node --check ./scripts/probe-vanilla-assets.mjs && node --check ./scripts/probe-vanilla-security.mjs && node --check ./scripts/probe-browser.mjs && node --check ./scripts/probe-recovery.mjs && node --check ./scripts/probe-nextly-text.mjs && node --check ./scripts/probe-nextly-href.mjs && node --check ./scripts/probe-nextly-target.mjs && node --check ./scripts/probe-nextly-spacing.mjs && node --check ./scripts/probe-tailadmin-static-data.mjs && node --check ./scripts/probe-mcp.mjs",
     "check:docs": "node ./scripts/check-docs.mjs",
     "dev:browser": "node ./browser/server.mjs --project-dir ../../ --port 41737",
     "probe:browser": "node ./scripts/probe-browser.mjs",
@@ -14,6 +17,8 @@
     "probe:nextly-target": "node ./scripts/probe-nextly-target.mjs",
     "probe:nextly-spacing": "node ./scripts/probe-nextly-spacing.mjs",
     "probe:tailadmin-static-data": "node ./scripts/probe-tailadmin-static-data.mjs",
+    "probe:marketplace-install": "node ./scripts/probe-marketplace-install.mjs",
+    "probe:regression-fixtures": "node ./scripts/probe-regression-fixtures.mjs",
     "probe:mcp": "node ./scripts/probe-mcp.mjs",
     "probe:boundary": "node ./scripts/probe-boundary.mjs",
     "probe:design-layers": "node ./scripts/probe-design-layer-projection.mjs",
@@ -25,7 +30,7 @@
     "check:public-boundary": "node ./scripts/check-public-boundary.mjs",
     "report:coverage": "node ./scripts/report-coverage.mjs",
     "report:coverage:verify": "node ./scripts/report-coverage.mjs --verify",
-    "quality": "npm run check && npm run check:docs && npm run check:public-boundary && npm run probe:boundary && npm run probe:design-layers && npm run probe:selection-targets && npm run probe:technology-adapters && npm run probe:vanilla-runtime && npm run probe:vanilla-assets && npm run probe:vanilla-security && npm run probe:mcp && npm run probe:browser && npm run probe:recovery && npm run probe:nextly-text && npm run probe:nextly-href && npm run probe:nextly-target && npm run probe:nextly-spacing && npm run probe:tailadmin-static-data && npm run report:coverage:verify"
+    "quality": "npm run check && npm run check:docs && npm run check:public-boundary && npm run probe:marketplace-install && npm run probe:regression-fixtures && npm run probe:boundary && npm run probe:design-layers && npm run probe:selection-targets && npm run probe:technology-adapters && npm run probe:vanilla-runtime && npm run probe:vanilla-assets && npm run probe:vanilla-security && npm run probe:mcp && npm run probe:browser && npm run probe:recovery && npm run probe:nextly-text && npm run probe:nextly-href && npm run probe:nextly-target && npm run probe:nextly-spacing && npm run probe:tailadmin-static-data && npm run report:coverage:verify"
   },
   "dependencies": {
     "@babel/parser": "^7.29.7",

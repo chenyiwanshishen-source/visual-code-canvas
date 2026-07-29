@@ -1,6 +1,6 @@
 {
   "name": "visual-code-canvas",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Preview local Vanilla HTML/CSS/JS and deterministically edit supported live React sources across responsive frames.",
   "author": {
     "name": "Local developer"
